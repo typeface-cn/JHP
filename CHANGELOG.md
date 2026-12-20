@@ -2,22 +2,31 @@
 
 ## 未发布
 
-Windows 构建管线的修复（第 3–7 轮 CI）：
+Windows 构建管线的修复（第 3–8 轮 CI）：
 
+- **冒烟测试自己的 PowerShell 坑**：`$modules = & jhp.exe -m` 拿到的是"每行一个
+  字符串"的数组，而 `数组 -notmatch 'apcu'` 返回的是**不匹配的那些元素**，数组非空
+  即为真。扩展列表是多行输出，于是 `if ($modules -notmatch 'apcu')` 恒为真——
+  第 7 轮日志里 `-m` 明明打印了 `apcu (native) 0.1.0`，却被判成"没加载"。
+  现在所有命令输出都先 `2>&1 | Out-String` 归一成一个字符串再匹配，
+  `-r` 的 `42` 也一并这么处理（单行时本来是巧合能过），apcu 判定改为
+  `apcu\s+\(native\)`，确保匹配的是原生扩展那一行而不是描述里的 "APCu"。
 - **`extension_dir` 解析错了根**：它是安装属性（PHP 语义），相对值应该相对
   "`jhp.exe` / `jhp-runtime.cjs` 所在目录"解析，原来相对的是
   `Config.baseDir`（ini 所在目录，通常是当前工作目录）。CI 冒烟测试在仓库根跑，
   于是 `./ext` 命中了源码树的 `ext/`——那里只有 `.c` 和 `jhp.json`，没有 dll，
   报 `Unable to load extension "apcu": native module not found`。
   `Config` 现在有独立的 `appRoot`（默认 `APP_ROOT`，即前端设置的 `JHP_ROOT`），
-  `extension_dir` 相对它解析；绝对路径原样使用，`-d extension_dir=…` 照旧可覆盖。
-  顺带修掉同类隐患：从任意工作目录运行 `jhp.exe` 都不会再被同名 `ext/` 顶掉。
+  `extension_dir` 相对它解析；绝对路径原样使用（含 POSIX 主机上的 `D:\…` 写法），
+  `-d extension_dir=…` 照旧可覆盖。顺带修掉同类隐患：从任意工作目录运行
+  `jhp.exe` 都不会再被同名 `ext/` 顶掉。
 - 冒烟测试改成 `Push-Location $OutDir` 后执行，模拟用户解压后在该目录直接运行，
   这样顺带验证安装是自包含的（`jhp.ini`、`ext\`、`examples\` 全部按二进制自身
   位置解析），并且失败信息里会打印 `-m` 的实际输出。
 - MSVC 运行时暂存改为优先取桌面版 `VC\Redist\MSVC\<ver>\x64\Microsoft.VC143.CRT`。
-  `VCToolsRedistDir` 下还有 `onecore\x64`、`arm64` 等变体，原来的
-  `-match 'x64'` 会把 onecore 那套塞进发行包。
+  `VCToolsRedistDir` 下还有 `onecore\x64`、`spectre\x64`、`arm64` 等变体，原来的
+  `-match 'x64'` 会先命中 onecore 那套，收紧条件后又落到了 spectre 那套
+  （只适用于 `/Qspectre` 编译的二进制）。
 - `build-apache-module.ps1`：`jhp_engine_host.cpp` 缺 `/std:c++17`，而 `node.h`
   和它拖进来的 v8 头文件无条件使用 `std::string_view`、`std::optional` 和嵌套命名
   空间定义，默认 C++14 模式下直接 `C2429`/`C2039` 一片。C++ 编译单元现在带

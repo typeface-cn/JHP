@@ -170,8 +170,13 @@ if ($env:VCToolsRedistDir) {
     # `VCToolsRedistDir` also contains onecore\x64 and arm64 variants; the onecore
     # set is built for UWP-ish targets and must not be shipped with a console app.
     $crtCandidates = Get-ChildItem -Path $env:VCToolsRedistDir -Recurse -Filter 'vcruntime140.dll' -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch 'onecore|arm64|arm\\' }
-    $crt = $crtCandidates | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+        Where-Object { $_.FullName -notmatch 'onecore|[\\/]arm64|arm64[\\/]|[\\/]arm[\\/]' }
+    # Prefer the plain desktop CRT; the spectre-mitigated copy is only meant for
+    # /Qspectre binaries and is a drop-in but non-standard choice.
+    $crt = $crtCandidates |
+        Where-Object { $_.FullName -match '[\\/]x64[\\/]Microsoft\.VC\d+\.CRT$' -and $_.FullName -notmatch 'spectre' } |
+        Select-Object -First 1
+    if (-not $crt) { $crt = $crtCandidates | Where-Object { $_.FullName -match '[\\/]x64[\\/]' -and $_.FullName -notmatch 'spectre' } | Select-Object -First 1 }
     if (-not $crt) { $crt = $crtCandidates | Select-Object -First 1 }
     if ($crt) {
         Get-ChildItem -Path $crt.Directory.FullName -Filter '*.dll' |
@@ -237,11 +242,14 @@ if (-not $SkipTests -and -not $SkipFrontends) {
         & $exe -v
         if ($LASTEXITCODE -ne 0) { throw 'jhp.exe -v failed' }
 
-        $answer = & $exe -r 'echo 6*7;'
-        if ($answer -notmatch '42') { throw "unexpected -r output: $answer" }
+        # Out-String matters: `& exe` hands back one string per output line, and
+        # `array -notmatch 'x'` evaluates to the array of non-matching elements,
+        # which is truthy whenever the output has more than one line.
+        $answer = (& $exe -r 'echo 6*7;' 2>&1 | Out-String)
+        if ($answer -notmatch '42') { throw "unexpected -r output:`n$answer" }
 
-        $modules = & $exe -m
-        if ($modules -notmatch 'apcu') {
+        $modules = (& $exe -m 2>&1 | Out-String)
+        if ($modules -notmatch 'apcu\s+\(native\)') {
             throw "apcu extension was not loaded by jhp.exe (extension_dir=$OutDir\ext):`n$modules"
         }
 
