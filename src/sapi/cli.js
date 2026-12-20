@@ -13,6 +13,7 @@ import { Runtime } from '../runtime/runtime.js';
 import { installStandardLibrary } from '../runtime/functions/index.js';
 import { runRequest } from './engine.js';
 import { startServer } from './server.js';
+import { INFO_ALL, renderInfo } from '../runtime/info.js';
 import { JHP_VERSION } from '../version.js';
 
 const USAGE = `JHP ${JHP_VERSION} (cli)
@@ -74,6 +75,7 @@ export function parseArguments(argv) {
         i++;
         continue;
       case '-v':
+      case '-V': // tolerated: plenty of tools spell it this way
       case '--version':
         options.mode = 'version';
         i++;
@@ -198,28 +200,10 @@ function printModules(config, runtimeExtensions = null) {
   void runtimeExtensions;
 }
 
-async function printInfo(config) {
-  const manager = new ExtensionManager(config);
-  const manifests = manager.discover();
-  const lines = [
-    `JHP Version => ${JHP_VERSION}`,
-    `Node.js Version => ${process.version}`,
-    `V8 Version => ${process.versions.v8}`,
-    `SAPI => cli`,
-    `Platform => ${process.platform} ${process.arch}`,
-    `Configuration File (jhp.ini) Path => ${config.file || '(none)'}`,
-    '',
-    'Configuration',
-    '',
-  ];
-  for (const [key, value] of Object.entries(config.toObject())) {
-    lines.push(`${key} => ${Array.isArray(value) ? value.join(',') : value}`);
-  }
-  lines.push('', 'Extensions', '');
-  for (const [name, manifest] of manifests) {
-    lines.push(`${name} => ${manifest.version} (${manifest.type}) ${manifest.description}`);
-  }
-  process.stdout.write(lines.join('\n') + '\n');
+/* `jhp -i` is `jhpinfo()` without the HTML: same collector, text renderer. */
+function printInfo(config) {
+  const manifests = new ExtensionManager(config).discover();
+  process.stdout.write(renderInfo({ config, sapi: 'cli', manifests, what: INFO_ALL }));
 }
 
 /**
@@ -239,7 +223,7 @@ export async function runCli(argv) {
     return 0;
   }
   if (options.mode === 'info') {
-    await printInfo(config);
+    printInfo(config);
     return 0;
   }
   if (options.mode === 'modules') {

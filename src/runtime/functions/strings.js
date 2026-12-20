@@ -33,7 +33,6 @@ export function install(rt) {
   // ---------------------------------------------------------------- basics
 
   def('strlen', (value) => Array.from(toStr(value)).length);
-  def('mb_strlen', (value, encoding = null) => Array.from(toStr(value)).length);
   def('iconv_strlen', (value) => Array.from(toStr(value)).length);
 
   def('substr', (value, start, length) => {
@@ -48,22 +47,8 @@ export function install(rt) {
     return str.slice(s, s + len);
   });
 
-  def('mb_substr', (value, start, length = null, encoding = null) => {
-    const chars = Array.from(toStr(value));
-    const n = chars.length;
-    let s = Math.trunc(toNum(start));
-    if (s < 0) s = Math.max(0, n + s);
-    if (s > n) return '';
-    if (length === undefined || length === null) return chars.slice(s).join('');
-    let len = Math.trunc(toNum(length));
-    if (len < 0) return chars.slice(s, n + len).join('');
-    return chars.slice(s, s + len).join('');
-  });
-
   def('strtolower', (v) => toStr(v).toLowerCase());
   def('strtoupper', (v) => toStr(v).toUpperCase());
-  def('mb_strtolower', (v) => toStr(v).toLowerCase());
-  def('mb_strtoupper', (v) => toStr(v).toUpperCase());
   def('lcfirst', (v) => {
     const s = toStr(v);
     return s ? s[0].toLowerCase() + s.slice(1) : s;
@@ -108,14 +93,6 @@ export function install(rt) {
     const size = Math.max(1, Math.trunc(toNum(length)));
     const out = [];
     for (let i = 0; i < str.length; i += size) out.push(str.slice(i, i + size));
-    return out;
-  });
-
-  def('mb_str_split', (v, length = 1) => {
-    const chars = Array.from(toStr(v));
-    const size = Math.max(1, Math.trunc(toNum(length)));
-    const out = [];
-    for (let i = 0; i < chars.length; i += size) out.push(chars.slice(i, i + size).join(''));
     return out;
   });
 
@@ -441,6 +418,118 @@ export function install(rt) {
   });
 
   // ------------------------------------------------------------- formatting
+
+  // -------------------------------------------------- bytes & multibyte
+
+  /* JHP strings are Unicode text, so `chr()`/`ord()` work on bytes like PHP's:
+   * `ord()` reads the first UTF-8 byte, `chr()` masks to 0..255. */
+  def('chr', (code) => String.fromCharCode(((Math.trunc(toNum(code)) % 256) + 256) % 256));
+  def('ord', (value) => {
+    const text = toStr(value);
+    if (!text.length) return 0;
+    return Buffer.from(text, 'utf8')[0];
+  });
+
+  def('str_word_count', (value, format = 0, characters = null) => {
+    const extra = characters ? escapeRe(toStr(characters)) : '';
+    const pattern = new RegExp(`[\\p{L}${extra}][\\p{L}\\p{N}'’-${extra}]*`, 'gu');
+    const words = toStr(value).match(pattern) || [];
+    if (format === 1) return words;
+    if (format === 2) {
+      const out = Object.create(null);
+      let position = 0;
+      for (const word of words) {
+        position = toStr(value).indexOf(word, position);
+        out[position] = word;
+        position += word.length;
+      }
+      return out;
+    }
+    return words.length;
+  });
+
+  /* Classic Soundex: keep the first letter, then map consonants to digits,
+   * merging runs and letting vowels reset the previous code (h/w neither merge
+   * nor reset). Matches PHP's output for the manual's examples. */
+  def('soundex', (value) => {
+    const text = toStr(value).toUpperCase().replace(/[^A-Z]/g, '');
+    if (!text) return '';
+    const codes = {
+      B: '1', F: '1', P: '1', V: '1',
+      C: '2', G: '2', J: '2', K: '2', Q: '2', S: '2', X: '2', Z: '2',
+      D: '3', T: '3', L: '4', M: '5', N: '5', R: '6',
+    };
+    let out = text[0];
+    let last = codes[text[0]] || '';
+    for (let i = 1; i < text.length && out.length < 4; i += 1) {
+      const ch = text[i];
+      if (ch === 'H' || ch === 'W') continue;
+      const code = codes[ch];
+      if (!code) {
+        last = '';
+        continue;
+      }
+      if (code === last) continue;
+      out += code;
+      last = code;
+    }
+    return (out + '000').slice(0, 4);
+  });
+
+  /* sscanf: returns the parsed values (PHP returns them too when no by-ref
+   * arguments are given). Widths are honoured for %s/%c, ignored elsewhere. */
+  def('sscanf', (text, format) => {
+    const source = toStr(text);
+    const specs = [];
+    let pattern = '';
+    const fmt = toStr(format);
+    for (let i = 0; i < fmt.length; i += 1) {
+      const ch = fmt[i];
+      if (ch !== '%') {
+        pattern += escapeRe(ch);
+        continue;
+      }
+      let j = i + 1;
+      let width = '';
+      while (j < fmt.length && /[0-9]/.test(fmt[j])) {
+        width += fmt[j];
+        j += 1;
+      }
+      const kind = fmt[j];
+      if (kind === undefined) {
+        pattern += '%';
+        break;
+      }
+      if (kind === '%') {
+        pattern += '%';
+        i = j;
+        continue;
+      }
+      specs.push(kind);
+      const limited = width ? `{1,${Number(width)}}` : '+';
+      if (kind === 'd' || kind === 'i' || kind === 'u') pattern += `([+-]?\\d${limited})`;
+      else if (kind === 'x' || kind === 'X') pattern += `((?:0[xX])?[0-9a-fA-F]${limited})`;
+      else if (kind === 'o') pattern += `([0-7]${limited})`;
+      else if (kind === 'f' || kind === 'e' || kind === 'g' || kind === 'E' || kind === 'G')
+        pattern += `([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)`;
+      else if (kind === 'c') pattern += `([\\s\\S]${width ? `{${Number(width)}}` : ''})`;
+      else pattern += `(\\S${limited})`;
+      i = j;
+    }
+    const match = new RegExp(`^\\s*${pattern}`).exec(source);
+    if (!match) return -1;
+    return specs.map((kind, index) => {
+      const raw = match[index + 1];
+      if (kind === 'd' || kind === 'i' || kind === 'u') return Number.parseInt(raw, 10);
+      if (kind === 'x' || kind === 'X') return Number.parseInt(raw, 16);
+      if (kind === 'o') return Number.parseInt(raw, 8);
+      if (kind === 'f' || kind === 'e' || kind === 'g' || kind === 'E' || kind === 'G')
+        return Number.parseFloat(raw);
+      return raw;
+    });
+  });
+
+  def('vsprintf', (format, args) => vsprintf(format, toArray(args)));
 
   def('sprintf', (format, ...args) => vsprintf(format, args));
   def('printf', (format, ...args) => {

@@ -206,6 +206,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: jhp-win64-binaries
+          # The front-ends are thin: without jhp-runtime.cjs (and the apcu
+          # manifest) this artifact cannot run, so ship the whole minimum.
           path: |
             dist/win64/jhp.exe
             dist/win64/jhp-cgi.exe
@@ -213,8 +215,11 @@ jobs:
             dist/win64/jhp-win.exe
             dist/win64/jhp-fpm.exe
             dist/win64/jhp8ts.dll
+            dist/win64/jhp-runtime.cjs
+            dist/win64/jhp.ini
             dist/win64/jhp8apache2_4.dll
             dist/win64/ext/apcu/jhp_apcu.dll
+            dist/win64/ext/apcu/jhp.json
           if-no-files-found: warn
 
       - name: Attach to release

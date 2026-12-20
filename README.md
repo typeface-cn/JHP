@@ -42,7 +42,7 @@ Windows 发行包采用 PHP 的文件布局：一个 `jhp8ts.dll` 运行时（�
 
 ```bash
 cd jhp
-node bin/jhp -v                 # JHP 0.1.7 (cli)
+node bin/jhp -v                 # JHP 0.1.8 (cli)
 node bin/jhp -S 127.0.0.1:8000 -t examples/www
 # 打开 http://127.0.0.1:8000/
 ```
@@ -86,7 +86,7 @@ js?>
 
 默认开启输出缓冲（`output_buffering = 4096`）。`ob_start` / `ob_get_clean` / `ob_end_flush` / `ob_get_level` / `ob_flush` / `ob_clean` / `ob_get_flush` 全部可用；`header()`、`http_response_code()`、`setcookie()`、`session_start()`、`$_SESSION`、`session_regenerate_id()` 与 PHP 行为对齐。
 
-响应结束时自动补 `Content-Type: text/html; charset=UTF-8` 和 `X-Powered-By: JHP/0.1.7`（由 `expose_jhp` 控制）。
+响应结束时自动补 `Content-Type: text/html; charset=UTF-8` 和 `X-Powered-By: JHP/0.1.8`（由 `expose_jhp` 控制）。
 
 ### include
 
@@ -98,19 +98,26 @@ js?>
 
 ## 3. 标准库
 
-约 150+ 个 PHP 风格函数，覆盖日常写模板最常用的部分：
+**390 个函数**，另加 `ext/` 里 47 个（`mb_*`、`hash`、`curl` 等）。设计口径是
+「与 PHP 手册功能对应即可，不必同名、不必同签名」——每个域都按手册里该章的能力
+面铺开，差异写在下面和 [第 10 节](#10-与-php-的差异有意为之)：
 
-- **字符串**：`strlen` `substr` `str_replace` `str_repeat` `str_pad` `trim` `explode` `implode` `sprintf` `vsprintf` `number_format` `htmlspecialchars` `nl2br` `ucfirst` `str_word_count` …
-- **数组**：`array_keys` `array_values` `array_map` `array_filter` `array_reduce` `array_merge` `array_slice` `array_column` `array_sum` `in_array` `sort` `usort` `array_key_exists` …
-- **类型**：`is_array` `is_string` `is_numeric` `intval` `floatval` `strval` `gettype` `settype` `var_dump` `print_r` `json_encode` `json_decode`
-- **文件**：`file_get_contents` `file_put_contents` `file_exists` `is_file` `is_dir` `mkdir` `unlink` `scandir` `basename` `dirname` `pathinfo` `filemtime`
-- **时间**：`time` `date` `mktime` `strtotime` `date_default_timezone_set/get` `microtime`
-- **正则**：`preg_match` `preg_match_all` `preg_replace` `preg_split` `preg_quote`
-- **数学**：`abs` `ceil` `floor` `round` `max` `min` `rand` `mt_rand` `number_format`
-- **网络**：`http_build_query` `parse_url` `urlencode` `urldecode` `base64_encode` `base64_decode`
-- **其它**：`md5` `sha1` `crc32` `uniqid` `error_log` `trigger_error` `exit` / `die` `constant`
+| 手册章节 | 覆盖 | 说明 |
+| --- | --- | --- |
+| 字符串 | `strlen` `substr` `str_replace` `str_repeat` `str_pad` `trim`/`ltrim`/`rtrim` `explode` `implode` `wordwrap` `nl2br` `htmlspecialchars` `sprintf`/`vsprintf`/`sscanf` `chr` `ord` `substr_count` `str_word_count`（format 0/1/2）`similar_text` `levenshtein` `soundex` … | 长度按 UTF-8 码点；多字节族在 `ext/str` |
+| 数组 | 构键/取值 `array_keys` `array_values` `array_map` `array_filter` `array_reduce` `array_merge` `array_slice` `array_splice` `array_column` `array_flip` `array_unique` `array_replace`；排序 `sort` `rsort` `ksort` `krsort` `asort` `arsort` `usort` `uasort` `uksort`（`SORT_REGULAR`/`SORT_NUMERIC`/`SORT_STRING`/`SORT_FLAG_CASE`） | 排序就地改原数组并重编号（`k*`/`a*` 保留键） |
+| 文件系统 | `file_get_contents` `file_put_contents` `file_exists` `is_file` `is_dir` `is_link` `mkdir` `unlink` `rename` `copy` `scandir` `glob` `basename` `dirname` `pathinfo` `filesize` `filemtime` `realpath` `tempnam` `touch` | 路径按 SAPI 的工作目录解析 |
+| 流 | `fopen` `fread` `fgets` `fgetc` `fwrite`/`fputs` `feof` `fseek` `rewind` `ftell` `fflush` `fclose` `stream_get_contents` `fgetcsv` `fputcsv` | 句柄对象带 `__jhpFile` 标记，`is_resource()` 认得；进程退出统一关闭 |
+| 数学 | `abs` `ceil` `floor` `round` `max` `min` `pow` `sqrt` `fmod` `intdiv` `base_convert` `bindec`/`decbin`/`dechex` 等进制族 `rand` `mt_rand` `number_format` `pi` | — |
+| 日期时间 | `time` `date` `gmdate` `mktime` `strtotime` `checkdate` `microtime` `date_default_timezone_set`/`get` | 时区走 `date.timezone`，未设时用系统时区 |
+| 类型与变量 | `is_array` `is_string` `is_numeric` `is_resource` `is_callable` `intval` `floatval` `strval` `boolval` `gettype` `settype` `var_dump` `print_r` `serialize`/`unserialize`（PHP 线格式，字节长度）`var_export` | 反序列化后整数键连续的数组还原成数组，其余还原成对象 |
+| JSON / 正则 | `json_encode` `json_decode`（含 `JSON_PRETTY_PRINT` 等标志）；`preg_match` `preg_match_all` `preg_replace` `preg_split` `preg_quote` `preg_grep` | 正则用 JS `RegExp`，`/i` `/m` `/s` `/u` 对应 |
+| 网络与响应 | `http_build_query` `parse_url` `parse_str` `urlencode`/`rawurlencode` `base64_encode`/`decode` `header` `header_remove` `headers_list` `headers_sent` `http_response_code` `setcookie` `setrawcookie` | — |
+| 会话 | `session_start` `session_id` `session_status` `session_regenerate_id` `session_unset` `session_destroy` `session_write_close` + `$_SESSION` | 默认文件存储，`session.save_path` 可改 |
+| 信息与环境 | `jhpinfo()` / `phpinfo()`（`INFO_*` 位掩码）、`jhp -i`、`ini_get` `ini_set` `php_sapi_name` `getenv` `putenv` `error_log` `error_reporting` `trigger_error` `exit`/`die` | `jhpinfo` 输出五节：Core / Configuration / Environment / Extensions / License |
 
-扩展再往上叠：`mb_strlen`、`hash`、`openssl_encrypt`、`password_hash` 等来自 `ext/`。
+扩展再往上叠：`mb_*`（`ext/str`，等价 mbstring）、`hash`/`hash_hmac`/`openssl_encrypt`
+（`ext/crypto`）、`curl_*`（`ext/curl`）、`apcu_*`（`ext/apcu`，C 写的原生 N-API 模块）。
 
 ## 4. 扩展机制（`ext/`）
 
@@ -165,7 +172,7 @@ NAPI_MODULE_INIT() {
 ```bash
 jhp -v                          # 版本
 jhp -m                          # 已加载扩展
-jhp -i                          # 生效配置
+jhp -i                          # 生效配置（= jhpinfo() 的文本版）
 jhp -l app.jhp                  # 只做语法检查
 jhp -r 'echo 6 * 7;'            # 直接执行代码
 jhp app.jhp Ada --verbose       # 运行脚本（$argv 可用）
@@ -174,6 +181,18 @@ jhp -S 127.0.0.1:8000 -t www    # 内置服务器
 ```
 
 错误输出带 `Parse error` / `Fatal error` 前缀、代码摘录和 `^` 定位，退出码 255。
+
+`jhp -i` 和模板里的 `jhpinfo()` 是同一份数据（`src/runtime/info.js`），后者在不同 SAPI 下自动选格式：
+
+```jhp
+<?js jhpinfo();                       // 全部：核心 / 配置 / 环境 / 扩展 / 许可 js?>
+<?js jhpinfo(INFO_GENERAL | INFO_MODULES); js?>
+<?js phpinfo('modules');              // phpinfo 是别名，方便从 PHP 迁过来 js?>
+```
+
+- CLI 下输出 `Key => value` 文本；web 下输出 phpinfo 那种分节表格（自带内联样式，不依赖外部 CSS）。
+- 分节常量：`INFO_GENERAL`(1) / `INFO_CONFIG`(2) / `INFO_ENVIRONMENT`(4) / `INFO_MODULES`(8) / `INFO_LICENSE`(16) / `INFO_ALL`(31)，可以按名字（`'modules'`）或位或组合选取。
+- 配置节会把 `extension_dir` 的**解析结果**单独列一行，值里会标 `[default]` 表示没在 ini 里显式设置；环境节对名字含 `KEY/TOKEN/SECRET/PASS/PWD/CREDENTIAL/AUTH` 的变量打 `[hidden]`，避免把密钥写进页面。
 
 ### 内置服务器
 
@@ -320,7 +339,7 @@ jhp/
 Windows 发行包走的是 **PHP 的文件布局**，不是"每个 exe 各带一份 V8"：
 
 ```
-jhp-0.1.7-win64.zip
+jhp-0.1.8-win64.zip
 ├── jhp.exe                  CLI（含内置服务器），约 100 KB
 ├── jhp-win.exe              同上，但 /SUBSYSTEM:WINDOWS，不弹控制台
 ├── jhp-cgi.exe              CGI SAPI（IIS / 老式 CGI 面板）
@@ -355,6 +374,21 @@ jhp-0.1.7-win64.zip
 | `php_apcu.dll` | `ext/apcu/jhp_apcu.dll` | 原生扩展，链的是 `jhp8ts.lib` 而非 `node.lib` |
 
 五个前端 exe 是**同一份源码** `native/frontend/jhp_frontend.cpp` 用 `-DJHP_SAPI_NAME="cli|cgi|dbg|fpm|win"` 编五次得到的，所以每个都只有几十到一百多 KB；所有实际逻辑都在 `jhp-runtime.cjs` 里。启动时它们把 argv 重写成 `[exe, <exe目录>/jhp-runtime.cjs, …用户参数]`，设好 `JHP_SAPI` 与 `JHP_ROOT`，再把控制权交给 `node::Start`。
+
+正因为前端是"薄"的，`jhp.exe`、`jhp8ts.dll`、`jhp-runtime.cjs` 三件必须放在一起。少任何一件都会在启动时报出来，比如只拷了 exe 和 dll：
+
+```
+jhp: could not find the engine bundle:
+  D:\jhp\jhp-runtime.cjs
+
+jhp.exe, jhp-cgi.exe, jhp-fpm.exe, jhpdbg.exe and jhp-win.exe are thin
+front-ends. Next to them you need:
+  jhp8ts.dll        the runtime (V8 + Node + the JHP engine)
+  jhp-runtime.cjs   the JavaScript half of that engine
+  jhp.ini, ext/     (optional) configuration and extensions
+```
+
+整包解压（`jhp-<version>-win64.zip`）就不会有这个问题；也可以把 `JHP_RUNTIME` 指向别处的 `jhp-runtime.cjs`。
 
 ### 运行时 DLL 是怎么来的
 
@@ -394,7 +428,7 @@ pwsh build/windows/build.ps1 `
   -Zip
 ```
 
-产物：`dist/win64/{jhp.exe, jhp-cgi.exe, jhpdbg.exe, jhp-win.exe, jhp-fpm.exe, jhp8ts.dll, jhp8apache2_4.dll, ext/apcu/jhp_apcu.dll, …}` 与 `dist/jhp-0.1.7-win64.zip`。
+产物：`dist/win64/{jhp.exe, jhp-cgi.exe, jhpdbg.exe, jhp-win.exe, jhp-fpm.exe, jhp8ts.dll, jhp8apache2_4.dll, ext/apcu/jhp_apcu.dll, …}` 与 `dist/jhp-0.1.8-win64.zip`。
 
 可单独调用的脚本：
 

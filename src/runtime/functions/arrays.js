@@ -384,59 +384,41 @@ export function install(rt) {
 
   // --------------------------------------------------------------- sorting
 
-  const sorting = [
-    ['sort', false],
-    ['rsort', true],
-  ];
-  for (const [name, reverse] of sorting) {
-    def(name, (array) => {
-      const values = toArray(array).sort(phpCompare);
-      if (reverse) values.reverse();
-      if (Array.isArray(array)) {
-        array.length = 0;
-        array.push(...values);
+  /* PHP's in-place sorting family. `sort`/`rsort` drop the keys and renumber
+   * from 0, `a*` keep key→value pairs and compare values, `k*` compare keys. */
+  const inPlaceSort = (array, comparator, keepKeys) => {
+    const entries = toEntries(array).sort(comparator);
+    if (Array.isArray(array)) {
+      array.length = 0;
+      if (keepKeys) {
+        for (const [, value] of entries) array.push(value);
       } else {
-        reorderObject(array, values.map((v, i) => [i, v]));
+        for (const [, value] of entries) array.push(value);
       }
-      return true;
-    });
-  }
+    } else {
+      reorderObject(array, keepKeys ? entries : entries.map(([, value], index) => [index, value]));
+    }
+    return true;
+  };
 
-  const keySorting = [
-    ['ksort', false],
-    ['krsort', true],
-  ];
-  for (const [name, reverse] of keySorting) {
-    def(name, (array) => {
-      const entries = toEntries(array).sort((a, b) => phpCompare(a[0], b[0]));
-      if (reverse) entries.reverse();
-      if (Array.isArray(array)) {
-        array.length = 0;
-        for (const [, v] of entries) array.push(v);
-      } else {
-        reorderObject(array, entries);
-      }
-      return true;
-    });
-  }
+  def('sort', (array, flags = 0) => inPlaceSort(array, (a, b) => sortComparator(flags, false)(a[1], b[1]), false));
+  def('rsort', (array, flags = 0) => inPlaceSort(array, (a, b) => sortComparator(flags, true)(a[1], b[1]), false));
+  def('ksort', (array, flags = 0) => inPlaceSort(array, (a, b) => compareKeys(a[0], b[0], flags), true));
+  def('krsort', (array, flags = 0) => inPlaceSort(array, (a, b) => compareKeys(b[0], a[0], flags), true));
+  def('asort', (array, flags = 0) => inPlaceSort(array, (a, b) => sortComparator(flags, false)(a[1], b[1]), true));
+  def('arsort', (array, flags = 0) => inPlaceSort(array, (a, b) => sortComparator(flags, true)(a[1], b[1]), true));
 
-  const valueSorting = [
-    ['asort', false],
-    ['arsort', true],
-  ];
-  for (const [name, reverse] of valueSorting) {
-    def(name, (array) => {
-      const entries = toEntries(array).sort((a, b) => phpCompare(a[1], b[1]));
-      if (reverse) entries.reverse();
-      if (Array.isArray(array)) {
-        array.length = 0;
-        for (const [, v] of entries) array.push(v);
-      } else {
-        reorderObject(array, entries);
+  def('array_replace', (...arrays) => {
+    const entries = [];
+    const seen = new Map();
+    for (const array of arrays) {
+      for (const pair of toEntries(array)) {
+        if (seen.has(pair[0])) entries[seen.get(pair[0])] = pair;
+        else { seen.set(pair[0], entries.length); entries.push(pair); }
       }
-      return true;
-    });
-  }
+    }
+    return rebuild(entries, true);
+  });
 
   def('usort', (array, comparator) => {
     const values = toArray(array).sort(comparator);
@@ -525,6 +507,39 @@ export function install(rt) {
   });
 
   def('array_table', (rows, options = {}) => rows);
+}
+
+/* SORT_REGULAR (0) / SORT_NUMERIC (1) / SORT_STRING (2) / SORT_FLAG_CASE (8). */
+function sortComparator(flags, descending) {
+  const numeric = Boolean(flags & 1);
+  const text = Boolean(flags & 2);
+  const foldCase = text && Boolean(flags & 8);
+  return (a, b) => {
+    let result;
+    if (numeric) {
+      const na = toNum(a);
+      const nb = toNum(b);
+      result = na < nb ? -1 : na > nb ? 1 : 0;
+    } else if (text) {
+      let sa = toStr(a);
+      let sb = toStr(b);
+      if (foldCase) { sa = sa.toLowerCase(); sb = sb.toLowerCase(); }
+      result = sa < sb ? -1 : sa > sb ? 1 : 0;
+    } else {
+      result = phpCompare(a, b);
+    }
+    return descending ? -result : result;
+  };
+}
+
+/** Keys compare as numbers when both sides look numeric, as strings otherwise. */
+function compareKeys(a, b, flags) {
+  if (flags & 1) return toNum(a) - toNum(b);
+  const numeric = /^-?\d+$/.test(String(a)) && /^-?\d+$/.test(String(b));
+  if (numeric || !(flags & 2)) return phpCompare(a, b);
+  const sa = toStr(a);
+  const sb = toStr(b);
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
 function rebuild(entries, preserveKeys) {

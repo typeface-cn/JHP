@@ -19,6 +19,7 @@ import { install as installMath } from './math.js';
 import { install as installHttp } from './http.js';
 import { install as installSession } from './session.js';
 import { install as installMisc } from './misc.js';
+import { install as installSerialize } from './serialize.js';
 
 export function installStandardLibrary(rt) {
   installStrings(rt);
@@ -32,6 +33,7 @@ export function installStandardLibrary(rt) {
   installHttp(rt);
   installSession(rt);
   installMisc(rt);
+  installSerialize(rt);
 
   const def = (name, fn) => rt.define(name, fn);
 
@@ -87,28 +89,10 @@ export function installStandardLibrary(rt) {
   });
   def('flush', () => rt.flush());
 
-  // ---- response headers -------------------------------------------------
-  def('header', (line, replace = true, code = 0) => rt.header(line, replace, code));
-  def('header_remove', (name = null) => rt.header_remove(name));
-  def('headers_list', () => rt.headers_list());
-  def('headers_sent', () => rt.headers_sent());
-  def('http_response_code', (code = null) => rt.http_response_code(code));
-  def('setcookie', (...args) => rt.setcookie(...args));
-  def('setrawcookie', (...args) => rt.setcookie(...args));
-
-  // ---- misc runtime introspection ---------------------------------------
-  def('error_reporting', (level = null) => rt.error_reporting(level));
+  // ---- runtime introspection --------------------------------------------
+  // HTTP headers/cookies live in http.js, error_reporting/usleep/… in misc.js;
+  // defining them twice only made it ambiguous which copy wins.
   def('ini_get', (name) => rt.ini_get(name));
   def('ini_set', (name, value) => rt.ini_set(name, value));
   def('php_sapi_name', () => rt.sapi);
-  def('connection_aborted', () => 0);
-  def('connection_status', () => 0);
-  def('ignore_user_abort', () => 0);
-  def('usleep', (microseconds) => {
-    const until = Date.now() + Number(microseconds) / 1000;
-    while (Date.now() < until) {
-      /* busy wait: templates are synchronous by design */
-    }
-    return null;
-  });
 }

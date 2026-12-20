@@ -11,6 +11,25 @@ import path from 'node:path';
 import { toStr, toNum, toBool } from '../values.js';
 import { JhpExit } from '../../errors.js';
 import { JHP_VERSION, JHP_VERSION_ID } from '../../version.js';
+import {
+  INFO_ALL,
+  INFO_CONFIG,
+  INFO_ENVIRONMENT,
+  INFO_GENERAL,
+  INFO_LICENSE,
+  INFO_MODULES,
+  renderInfo,
+} from '../info.js';
+import { ExtensionManager } from '../../ext/loader.js';
+
+/** Manifests are cheap to read and only collected when `jhpinfo()` is called. */
+function discoverManifests(config) {
+  try {
+    return new ExtensionManager(config).discover();
+  } catch {
+    return new Map();
+  }
+}
 
 export function install(rt) {
   const def = (name, fn) => rt.define(name, fn);
@@ -82,25 +101,33 @@ export function install(rt) {
   def('get_included_files', () => Array.from(rt.includedFiles));
   def('get_required_files', () => Array.from(rt.includedFiles));
 
-  def('jhpinfo', () => {
-    const info = {
-      version: JHP_VERSION,
-      sapi: rt.sapi,
-      node: process.version,
-      v8: process.versions.v8,
-      platform: `${os.platform()} ${os.arch()}`,
-      extensions: Array.from(rt.extensions || []),
-      ini: rt.config.toObject(),
-    };
+  // phpinfo() for JHP: sections of settings, the environment and the loaded
+  // extensions, as HTML under a web SAPI and as `Key => value` text in the CLI.
+  def('jhpinfo', (what) => {
     rt.write(
-      (rt.sapi === 'cli' ? '' : '<pre>') +
-        Object.entries(info)
-          .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v, null, 2) : v}`)
-          .join('\n') +
-        (rt.sapi === 'cli' ? '\n' : '</pre>'),
+      renderInfo({
+        config: rt.config,
+        sapi: rt.sapi,
+        loaded: rt.extensions || [],
+        manifests: discoverManifests(rt.config),
+        what,
+      }),
     );
     return true;
   });
+  def('phpinfo', (what) => rt.functions.get('jhpinfo')(what));
+
+  const infoConstants = {
+    INFO_GENERAL,
+    INFO_CONFIG,
+    INFO_ENVIRONMENT,
+    INFO_MODULES,
+    INFO_LICENSE,
+    INFO_ALL,
+  };
+  for (const [name, value] of Object.entries(infoConstants)) {
+    if (!rt.constants.has(name)) rt.constants.set(name, value);
+  }
 
   // ----------------------------------------------------------- constants
 

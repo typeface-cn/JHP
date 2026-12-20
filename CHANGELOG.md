@@ -1,9 +1,61 @@
 # 变更记录
 
-## 未发布
+## 0.1.8
 
-Windows 构建管线的修复（第 3–8 轮 CI）：
+按 PHP 手册补能力面，并清掉实现里重复注册的部分：
 
+- 新增流家族：`fopen` `fread` `fgets` `fgetc` `fwrite`/`fputs` `feof` `fseek` `rewind` `ftell`
+  `fflush` `fclose` `stream_get_contents` `fgetcsv` `fputcsv`。句柄对象带 `__jhpFile`
+  标记，`is_resource()` 认得；进程退出时统一关闭。
+- 新增存在性判定 `file_exists` `is_file` `is_dir` `is_link`。
+- 排序家族 `sort` `rsort` `ksort` `krsort` `asort` `arsort` 支持
+  `SORT_REGULAR`/`SORT_NUMERIC`/`SORT_STRING`/`SORT_FLAG_CASE`；删掉旧的、不支持标志的
+  那套实现，`k*`/`a*` 保留键、`sort`/`rsort` 重新编号。
+- 删除 `functions/index.js` 里 12 个与 `http.js`/`misc.js` 重复的注册
+  （`header` `setcookie` `error_reporting` `usleep` 等）——之前谁生效取决于加载顺序。
+- 新增 `serialize`/`unserialize`（PHP 线格式，`s:` 用**字节**长度，可与 PHP 互读）、
+  `var_export`、`soundex`、`sscanf`、`chr`、`ord`、`str_word_count`（format 0/1/2）、
+  `vsprintf`、`pi`。
+- `mb_*` 全部收进 `ext/str`（20 个），标准库不再重复定义。`mb_convert_encoding` 换成
+  真正转码：解码走 `TextDecoder`（GBK/Big5/Shift_JIS/CP1252 随 full-ICU 一起来），编码
+  支持 UTF-8/UTF-16LE/latin1/ASCII，目标编码做不到时发 `warning` 而不是静默返回原文。
+  新增 `mb_internal_encoding`、`mb_encoding_aliases`、`mb_str_split`。
+- 测试 33 → 42：流往返、`fputcsv`/`fgetcsv`、排序家族、`chr`/`ord`/`str_word_count`/
+  `vsprintf`、`mb_convert_encoding`（GBK→UTF-8）、`serialize` 往返、`soundex`、
+  `sscanf`、`pi`。
+- README 第 3 节重写成「手册章节 → 覆盖」表，列出的函数名逐条对着源码核过。
+
+### `jhpinfo()` / `phpinfo()`
+
+- `jhpinfo()` 从"几行 key: value"升级成 phpinfo 形态，信息收集抽到
+  `src/runtime/info.js`：CLI 下仍是 `Key => value` 文本，web SAPI 下输出带内联
+  样式的分节表格。
+- 分五节：JHP Core（版本、SAPI、Node/V8/Node-API/OpenSSL/ICU/libuv/zlib 版本、
+  时区、内存上限、生效的 ini 文件）、Configuration（全部 ini 键值，未在 ini 中
+  显式设置的标 `[default]`，并把 `extension_dir` 的解析结果单列一行）、
+  Environment（环境变量，名字含 KEY/TOKEN/SECRET/PASS/PWD/CREDENTIAL/AUTH 的
+  打 `[hidden]`）、Extensions（每个 `jhp.json` 的版本、类型、描述、
+  是否真的加载成功）、License。
+- 新增常量 `INFO_GENERAL`/`INFO_CONFIG`/`INFO_ENVIRONMENT`/`INFO_MODULES`/
+  `INFO_LICENSE`/`INFO_ALL`，`jhpinfo()` 接受位或组合、节名或数组。
+- 新增 `phpinfo()` 作为别名，方便从 PHP 迁过来的代码直接跑。
+- `jhp -i` 改为复用同一份收集器，输出包含新增的 System / 依赖版本 / Extensions
+  明细；之前它是另一套内联拼装，两边会漂。
+
+### Windows 构建管线的修复（第 3–9 轮 CI）
+
+- **前端缺 `jhp-runtime.cjs` 时不再抛 Node 的堆栈**：以前直接 `node::Start()`
+  把不存在的脚本路径交进去，用户看到的是
+  `Error: Cannot find module 'D:\…\jhp-runtime.cjs'` 加一坨 requireStack。
+  现在前端先检查这个文件，缺了就打印一段说明（缺哪几个文件、为什么、
+  该怎么修）并以 1 退出。
+- 前端改用 `GetModuleFileNameW` / `/proc/self/exe` 拿真实 exe 路径，而不是
+  `argv[0]`：无论从哪个目录、用什么相对路径调用，`JHP_ROOT` 和 runtime 查找
+  都是绝对路径，报错信息里也是完整路径。
+- `jhp-win64-binaries` artifact 补上 `jhp-runtime.cjs`、`jhp.ini`、
+  `ext/apcu/jhp.json`。之前那份"散装二进制"事实上跑不起来（薄前端缺引擎本体），
+  现在下载下来摆在一起就能用。
+- `-V` 也认作版本号（`jhp -V`），跟 `-v`/`--version` 等价；顺手补了一条测试。
 - **冒烟测试自己的 PowerShell 坑**：`$modules = & jhp.exe -m` 拿到的是"每行一个
   字符串"的数组，而 `数组 -notmatch 'apcu'` 返回的是**不匹配的那些元素**，数组非空
   即为真。扩展列表是多行输出，于是 `if ($modules -notmatch 'apcu')` 恒为真——
@@ -20,6 +72,13 @@ Windows 构建管线的修复（第 3–8 轮 CI）：
   `extension_dir` 相对它解析；绝对路径原样使用（含 POSIX 主机上的 `D:\…` 写法），
   `-d extension_dir=…` 照旧可覆盖。顺带修掉同类隐患：从任意工作目录运行
   `jhp.exe` 都不会再被同名 `ext/` 顶掉。
+- 冒烟测试改成 `Push-Location $OutDir` 后执行，模拟用户解压后在该目录直接运行，
+  这样顺带验证安装是自包含的（`jhp.ini`、`ext\`、`examples\` 全部按二进制自身
+  位置解析），并且失败信息里会打印 `-m` 的实际输出。
+- MSVC 运行时暂存改为优先取桌面版 `VC\Redist\MSVC\<ver>\x64\Microsoft.VC143.CRT`。
+  `VCToolsRedistDir` 下还有 `onecore\x64`、`spectre\x64`、`arm64` 等变体，原来的
+  `-match 'x64'` 会先命中 onecore 那套，收紧条件后又落到了 spectre 那套
+  （只适用于 `/Qspectre` 编译的二进制）。
 - 冒烟测试改成 `Push-Location $OutDir` 后执行，模拟用户解压后在该目录直接运行，
   这样顺带验证安装是自包含的（`jhp.ini`、`ext\`、`examples\` 全部按二进制自身
   位置解析），并且失败信息里会打印 `-m` 的实际输出。

@@ -247,6 +247,126 @@ test('cli: -v prints the version', async () => {
   assert.match(stdout, /^JHP \d+\.\d+\.\d+/);
 });
 
+test('cli: -V is accepted as version too', async () => {
+  const { code, stdout } = await cli(['-V']);
+  assert.equal(code, 0);
+  assert.match(stdout, /^JHP \d+\.\d+\.\d+/);
+});
+
+test('cli: -i prints phpinfo-style core values', async () => {
+  const { code, stdout } = await cli(['-i']);
+  assert.equal(code, 0);
+  assert.match(stdout, /JHP Version => \d+\.\d+\.\d+/);
+  assert.match(stdout, /Server API \(SAPI\) => cli/);
+  assert.match(stdout, /^Configuration$/m);
+  assert.match(stdout, /^Extensions$/m);
+});
+
+test('runtime: jhpinfo() is text in the CLI, tables under a web SAPI', async () => {
+  const text = await render('<?js jhpinfo(INFO_GENERAL); js?>');
+  assert.match(text.response.body, /JHP Version => /);
+
+  const html = await render('<?js jhpinfo("modules"); js?>', { sapi: 'fpm' });
+  assert.match(html.response.body, /<table>/);
+  assert.match(html.response.body, /standard/);
+});
+
+test('runtime: phpinfo() is an alias, INFO_* are constants', async () => {
+  const { response } = await render('<?js echo INFO_MODULES, ":", INFO_ALL; js?>');
+  assert.equal(response.body, '8:31');
+  const alias = await render('<?js phpinfo(INFO_LICENSE); js?>');
+  assert.match(alias.response.body, /MIT License/);
+});
+
+test('files: fopen/fgets/fputcsv round trip', async () => {
+  const file = path.join(os.tmpdir(), `jhp-stream-${process.pid}-${Date.now()}.csv`).replace(/\\/g, '/');
+  const { response } = await render(`<?js
+$h = fopen("${file}", "w");
+fputcsv($h, ["a", "b,c"]);
+fputcsv($h, [1, 2]);
+fclose($h);
+$r = fopen("${file}", "r");
+echo is_resource($r) ? "res:" : "nores:";
+echo implode("|", fgetcsv($r)), ";", implode("|", fgetcsv($r)), ";", feof($r) ? "eof" : "more";
+fclose($r);
+echo file_exists("${file}") ? ":exists" : ":missing";
+unlink("${file}");
+js?>`);
+  assert.equal(response.body, 'res:a|b,c;1|2;eof:exists');
+});
+
+test('files: stream_get_contents reads a w+ stream from the start', async () => {
+  const file = path.join(os.tmpdir(), `jhp-rw-${process.pid}-${Date.now()}.txt`).replace(/\\/g, '/');
+  const { response } = await render(`<?js
+$h = fopen("${file}", "w+");
+fwrite($h, "hello");
+fseek($h, 0);
+echo stream_get_contents($h), ":", ftell($h);
+fclose($h);
+unlink("${file}");
+js?>`);
+  assert.equal(response.body, 'hello:5');
+});
+
+test('arrays: sort family reorders in place', async () => {
+  const { response } = await render(`<?js
+$a = [3, 1, 2];
+sort($a);
+echo implode(",", $a);
+rsort($a);
+echo ":", implode(",", $a);
+$b = { z: 1, a: 2 };
+ksort($b);
+echo ":", implode(",", array_keys($b));
+asort($b);
+echo ":", implode(",", array_values($b));
+$c = ["10", "9", "2"];
+sort($c, SORT_STRING);
+echo ":", implode(",", $c);
+js?>`);
+  assert.equal(response.body, '1,2,3:3,2,1:a,z:1,2:10,2,9');
+});
+
+test('strings: chr/ord/str_word_count/vsprintf', async () => {
+  const { response } = await render(
+    '<?js echo chr(65), ord("A"), ":", str_word_count("hello big world"), ":", implode(",", str_word_count("hi there", 1)), ":", vsprintf("%s=%d", ["a", 7]); js?>',
+  );
+  assert.equal(response.body, 'A65:3:hi,there:a=7');
+});
+
+test('mbstring: mb_convert_encoding decodes GBK, mb_strwidth counts wide chars', async () => {
+  const { response } = await render(
+    '<?js $gbk = chr(0xd6) + chr(0xd0) + chr(0xce) + chr(0xc4); echo mb_convert_encoding($gbk, "UTF-8", "GBK"), ":", mb_strwidth("中文ab"); js?>',
+  );
+  assert.equal(response.body, '中文:6');
+});
+
+test('serialize: round trips PHP wire format', async () => {
+  const { response } = await render(
+    '<?js $b = serialize({ a: 1, t: ["x"] }); echo $b, "|", json_encode(unserialize($b)), "|", serialize("中文"), "|", unserialize("i:7;"); js?>',
+  );
+  assert.equal(response.body, 'a:2:{s:1:"a";i:1;s:1:"t";a:1:{i:0;s:1:"x";}}|{"a":1,"t":["x"]}|s:6:"中文";|7');
+});
+
+test('strings: soundex matches the PHP manual examples', async () => {
+  const { response } = await render(
+    '<?js echo soundex("Robert"), " ", soundex("Tymczak"), " ", soundex("Ashcraft"); js?>',
+  );
+  assert.equal(response.body, 'R163 T522 A261');
+});
+
+test('strings: sscanf parses typed fields', async () => {
+  const { response } = await render(
+    '<?js echo json_encode(sscanf("age: 42 name: Ada", "age: %d name: %s")); js?>',
+  );
+  assert.equal(response.body, '[42,"Ada"]');
+});
+
+test('math: pi()', async () => {
+  const { response } = await render('<?js echo pi(); js?>');
+  assert.match(response.body, /^3\.14159/);
+});
+
 test('cli: -l accepts valid templates', async () => {
   const { code, stdout } = await cli(['-l', 'examples/www/index.jhp']);
   assert.equal(code, 0);

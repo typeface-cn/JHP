@@ -29,6 +29,14 @@ export function register(rt) {
   });
   def('mb_strtolower', (value) => String(value ?? '').toLocaleLowerCase());
   def('mb_strtoupper', (value) => String(value ?? '').toLocaleUpperCase());
+  def('mb_str_split', (v, length = 1) => {
+    const chars = Array.from(toStr(v));
+    const size = Math.max(1, Math.trunc(toNum(length)));
+    const out = [];
+    for (let i = 0; i < chars.length; i += size) out.push(chars.slice(i, i + size).join(''));
+    return out;
+  });
+
   def('mb_ucfirst', (value) => {
     const list = chars(value);
     if (!list.length) return '';
@@ -78,19 +86,30 @@ export function register(rt) {
     if (mode === 2) return str.replace(/\b\p{L}/gu, (c) => c.toLocaleUpperCase());
     return str;
   });
+  /* Decoding goes through TextDecoder, which (with the full-ICU Node build JHP
+   * ships) knows GBK, Big5, Shift_JIS, the ISO-8859 family and the Windows code
+   * pages; encoding is limited to what Buffer can produce. A "byte string" is
+   * carried as latin1, one character per byte, so binary input survives. */
   def('mb_convert_encoding', (value, toEncoding = 'UTF-8', fromEncoding = 'UTF-8') => {
-    // Node strings are UTF-16 internally; convert through Buffer for latin1 etc.
-    const from = String(fromEncoding).toUpperCase();
-    const to = String(toEncoding).toUpperCase();
-    if (from === 'UTF-8' && (to === 'UTF-8' || to === 'UTF8')) return String(value ?? '');
-    if (from === 'UTF-8' && /^(ISO-8859-1|LATIN1|CP1252)$/.test(to)) {
-      return Buffer.from(String(value ?? ''), 'utf8').toString('latin1');
-    }
-    if (/^(ISO-8859-1|LATIN1|CP1252)$/.test(from) && (to === 'UTF-8' || to === 'UTF8')) {
-      return Buffer.from(String(value ?? ''), 'latin1').toString('utf8');
-    }
-    return String(value ?? '');
+    const text = String(value ?? '');
+    const to = encodingLabel(toEncoding);
+    const from = encodingLabel(fromEncoding);
+    const bytes = from === 'utf-8' ? Buffer.from(text, 'utf8') : Buffer.from(text, 'latin1');
+    if (!to || to === 'utf-8') return decodeBytes(bytes, from);
+    if (to === 'latin1' || to === 'binary') return bytes.toString('latin1');
+    if (to === 'utf-16le') return bytes.toString('utf16le');
+    if (to === 'ascii') return bytes.toString('latin1').replace(/[^\x00-\x7f]/g, '?');
+    rt.warning(`mb_convert_encoding(): encoding to "${toEncoding}" is not available in Node; returning UTF-8`);
+    return decodeBytes(bytes, from);
   });
+  def('mb_internal_encoding', (encoding = null) => {
+    const previous = rt.mbInternalEncoding || 'UTF-8';
+    if (encoding !== null && encoding !== undefined && String(encoding) !== '') {
+      rt.mbInternalEncoding = String(encoding);
+    }
+    return previous;
+  });
+  def('mb_encoding_aliases', (encoding) => [encodingLabel(encoding)]);
   def('utf8_encode', (value) => Buffer.from(String(value ?? ''), 'latin1').toString('utf8'));
   def('utf8_decode', (value) => Buffer.from(String(value ?? ''), 'utf8').toString('latin1'));
   def('mb_check_encoding', (value) => {
@@ -100,10 +119,6 @@ export function register(rt) {
       return false;
     }
   });
-  def('str_word_count', (value) => {
-    const words = String(value ?? '').match(/[\p{L}\p{N}'’-]+/gu);
-    return words ? words.length : 0;
-  });
   def('mb_split', (pattern, value) => String(value ?? '').split(new RegExp(String(pattern), 'u')));
   def('grapheme_strlen', (value) => Array.from(new Intl.Segmenter().segment(String(value ?? ''))).length);
   def('mb_strstr', (haystack, needle, beforeNeedle = false) => {
@@ -112,4 +127,39 @@ export function register(rt) {
     return beforeNeedle ? String(haystack).slice(0, index) : String(haystack).slice(index);
   });
   def('mb_trim', (value) => String(value ?? '').trim());
+}
+
+/** PHP's many spellings of an encoding → a WHATWG label. */
+function encodingLabel(name) {
+  const label = String(name ?? '').trim().toLowerCase();
+  if (!label) return '';
+  const aliases = {
+    utf8: 'utf-8',
+    'utf-8': 'utf-8',
+    ascii: 'ascii',
+    'us-ascii': 'ascii',
+    binary: 'latin1',
+    latin1: 'latin1',
+    'iso-8859-1': 'latin1',
+    cp1252: 'windows-1252',
+    'windows-1252': 'windows-1252',
+    'utf-16': 'utf-16le',
+    utf16: 'utf-16le',
+    'utf-16le': 'utf-16le',
+    'utf-16be': 'utf-16be',
+  };
+  return aliases[label] || label;
+}
+
+function decodeBytes(bytes, encoding) {
+  const label = encodingLabel(encoding);
+  if (!label || label === 'utf-8') return bytes.toString('utf8');
+  if (label === 'latin1') return bytes.toString('latin1');
+  if (label === 'ascii') return bytes.toString('latin1').replace(/[^\x00-\x7f]/g, '?');
+  if (label === 'utf-16le') return bytes.toString('utf16le');
+  try {
+    return new TextDecoder(label).decode(bytes);
+  } catch {
+    return bytes.toString('utf8');
+  }
 }

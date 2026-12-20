@@ -1,6 +1,6 @@
 {
   "name": "jhp",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "JHP — a PHP-style server-side templating and execution engine driven by JavaScript. Templates run between <?js and js?>, with CLI, built-in server, FastCGI (jhp-fpm) and Apache module SAPIs plus a shared extension system.",
   "type": "module",
   "license": "MIT",

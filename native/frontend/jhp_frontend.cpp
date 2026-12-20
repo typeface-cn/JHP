@@ -138,6 +138,32 @@ void setEnvIfEmpty(const char* name, const std::string& value) {
 #endif
 }
 
+/**
+ * Explains a missing engine bundle instead of letting Node print
+ * `Cannot find module '…\jhp-runtime.cjs'` with a requireStack dump.
+ *
+ * The front-ends are deliberately thin, so copying just jhp.exe (or only the
+ * loose binaries out of an artifact) leaves nothing to run.
+ */
+int reportMissingRuntime(const std::string& path) {
+  std::string message = "\njhp: could not find the engine bundle:\n  ";
+  message += path.empty() ? std::string("jhp-runtime.cjs") : path;
+  message +=
+      "\n\n"
+      "jhp.exe, jhp-cgi.exe, jhp-fpm.exe, jhpdbg.exe and jhp-win.exe are thin\n"
+      "front-ends. Next to them you need:\n"
+      "  jhp8ts.dll        the runtime (V8 + Node + the JHP engine)\n"
+      "  jhp-runtime.cjs   the JavaScript half of that engine\n"
+      "  jhp.ini, ext/     (optional) configuration and extensions\n"
+      "\n"
+      "This usually means the package was only partially copied.\n"
+      "Unpack the full jhp-<version>-win64.zip, or point JHP_RUNTIME at the\n"
+      "jhp-runtime.cjs you want to use.\n\n";
+  std::fwrite(message.data(), 1, message.size(), stderr);
+  std::fflush(stderr);
+  return 1;
+}
+
 }  // namespace
 
 #ifdef _WIN32
@@ -156,15 +182,21 @@ int wmain(int argc, wchar_t** wargv) {
     args.push_back(value);
   }
 
-  std::string exe = args.empty() ? executablePath() : args[0];
+  // Prefer the real path of the executable over argv[0]: it is always absolute,
+  // so JHP_ROOT and the runtime lookup never depend on how it was invoked.
+  std::string exe = executablePath();
+  if (exe.empty() && !args.empty()) exe = args[0];
   std::string exeDir = dirName(exe);
 
   setEnvIfEmpty("JHP_SAPI", JHP_SAPI_NAME);
   setEnvIfEmpty("JHP_ROOT", exeDir);
 
+  const std::string runtime = runtimePath(exeDir);
+  if (!fileExists(runtime)) return reportMissingRuntime(runtime);
+
   std::vector<std::string> nodeArgs;
   nodeArgs.push_back(exe);
-  nodeArgs.push_back(runtimePath(exeDir));
+  nodeArgs.push_back(runtime);
   for (size_t i = 1; i < args.size(); i++) nodeArgs.push_back(args[i]);
 
   std::vector<char*> argv;
@@ -178,15 +210,19 @@ int wmain(int argc, wchar_t** wargv) {
 #else
 
 int main(int argc, char** argv) {
-  std::string exe = argc > 0 && argv[0] ? argv[0] : executablePath();
+  std::string exe = executablePath();
+  if (exe.empty() && argc > 0 && argv[0]) exe = argv[0];
   std::string exeDir = dirName(exe);
 
   setEnvIfEmpty("JHP_SAPI", JHP_SAPI_NAME);
   setEnvIfEmpty("JHP_ROOT", exeDir);
 
+  const std::string runtime = runtimePath(exeDir);
+  if (!fileExists(runtime)) return reportMissingRuntime(runtime);
+
   std::vector<std::string> nodeArgs;
   nodeArgs.push_back(exe);
-  nodeArgs.push_back(runtimePath(exeDir));
+  nodeArgs.push_back(runtime);
   for (int i = 1; i < argc; i++) nodeArgs.push_back(argv[i]);
 
   std::vector<char*> sparse;

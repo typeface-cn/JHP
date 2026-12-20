@@ -10,8 +10,266 @@ import crypto from 'node:crypto';
 
 import { toStr, toNum, toArray, isPhpArray } from '../values.js';
 
+/** `lstat` that answers "no such file" with null instead of throwing. */
+function statOrNull(target) {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return null;
+  }
+}
+
 export function install(rt) {
   const def = (name, fn) => rt.define(name, fn);
+
+  // ---------------------------------------------------------- existence
+
+  def('file_exists', (filename) => {
+    try {
+      return fs.existsSync(toStr(filename));
+    } catch {
+      return false;
+    }
+  });
+  def('is_file', (filename) => statOrNull(toStr(filename))?.isFile() ?? false);
+  def('is_dir', (filename) => statOrNull(toStr(filename))?.isDirectory() ?? false);
+  def('is_link', (filename) => statOrNull(toStr(filename))?.isSymbolicLink() ?? false);
+
+  // --------------------------------------------------------------- streams
+
+  /* `fopen()` and friends. Jersey has no byte-string type, so a stream hands
+   * back UTF-8 text; `__jhpFile` is what `is_resource()` looks for. */
+  const handles = new Map();
+  let handleSeq = 0;
+  let cleanupRegistered = false;
+
+  const registerHandle = (handle) => {
+    handles.set(handle.id, handle);
+    if (!cleanupRegistered) {
+      cleanupRegistered = true;
+      rt.shutdownCallbacks.push(() => {
+        for (const open of handles.values()) {
+          try { fs.closeSync(open.fd); } catch { /* already closed */ }
+        }
+        handles.clear();
+      });
+    }
+    return handle;
+  };
+
+  const resolveHandle = (handle, fnName) => {
+    if (!handle || !handle.__jhpFile || !handles.has(handle.id)) {
+      rt.warning(`${fnName}(): supplied resource is not a valid stream resource`);
+      return null;
+    }
+    return handle;
+  };
+
+  const CHUNK = 64 * 1024;
+
+  /** Reads from the file until the buffer holds `want` bytes, or EOF (Infinity). */
+  const fill = (handle, want) => {
+    if (!handle.readable) return;
+    const target = Number.isFinite(want) ? want : Infinity;
+    while (handle.buffer.length < target && !handle.eof) {
+      const size = Number.isFinite(target)
+        ? Math.min(Math.max(target - handle.buffer.length, CHUNK), 1 << 20)
+        : CHUNK;
+      const chunk = Buffer.allocUnsafe(size);
+      let read = 0;
+      try {
+        read = fs.readSync(handle.fd, chunk, 0, chunk.length, handle.pos);
+      } catch {
+        handle.eof = true;
+        break;
+      }
+      if (read <= 0) { handle.eof = true; break; }
+      handle.pos += read;
+      handle.buffer = Buffer.concat([handle.buffer, chunk.subarray(0, read)]);
+    }
+  };
+
+  def('fopen', (filename, mode = 'r', useIncludePath = false) => {
+    const target = toStr(filename);
+    const raw = toStr(mode).replace(/[bt]/g, '') || 'r';
+    const flags = { r: 'r', 'r+': 'r+', w: 'w', 'w+': 'w+', a: 'a', 'a+': 'a+', x: 'wx', 'x+': 'wx+', c: 'w', 'c+': 'w+' }[raw];
+    if (!flags) {
+      rt.warning(`fopen(${target}): '"${raw}"' is not a valid mode`);
+      return false;
+    }
+    const resolved = useIncludePath ? rt.resolvePath(target) || target : target;
+    let fd;
+    try {
+      fd = fs.openSync(resolved, flags);
+    } catch (error) {
+      rt.warning(`fopen(${target}): Failed to open stream: ${error.code === 'ENOENT' ? 'No such file or directory' : error.message}`);
+      return false;
+    }
+    const append = flags.startsWith('a');
+    const size = fs.fstatSync(fd).size;
+    return registerHandle({
+      __jhpFile: 'stream',
+      id: ++handleSeq,
+      fd,
+      path: resolved,
+      mode: raw,
+      readable: raw.includes('+') || raw.startsWith('r'),
+      writable: raw.includes('+') || /^[wa]/.test(raw),
+      append,
+      pos: append ? size : 0,
+      eof: false,
+      buffer: Buffer.alloc(0),
+    });
+  });
+
+  def('fread', (handle, length) => {
+    const stream = resolveHandle(handle, 'fread');
+    if (!stream) return false;
+    const want = Math.max(0, Math.trunc(toNum(length)));
+    if (!want) return '';
+    fill(stream, want);
+    const out = stream.buffer.subarray(0, want);
+    stream.buffer = stream.buffer.subarray(out.length);
+    return out.toString('utf8');
+  });
+
+  def('fgets', (handle, length = null) => {
+    const stream = resolveHandle(handle, 'fgets');
+    if (!stream) return false;
+    const limit = length === null || length === undefined ? 8192 : Math.max(1, Math.trunc(toNum(length)) - 1);
+    let newline = stream.buffer.indexOf(0x0a);
+    while (newline === -1 && !stream.eof && stream.buffer.length < limit) {
+      fill(stream, Math.min(limit, stream.buffer.length + 8192));
+      newline = stream.buffer.indexOf(0x0a);
+    }
+    if (!stream.buffer.length) return false;
+    const end = newline === -1 ? stream.buffer.length : newline + 1;
+    const take = Math.min(end, limit);
+    const out = stream.buffer.subarray(0, take);
+    stream.buffer = stream.buffer.subarray(take);
+    return out.toString('utf8');
+  });
+
+  def('fgetc', (handle) => {
+    const stream = resolveHandle(handle, 'fgetc');
+    if (!stream) return false;
+    fill(stream, 1);
+    if (!stream.buffer.length) return false;
+    const out = stream.buffer.subarray(0, 1);
+    stream.buffer = stream.buffer.subarray(1);
+    return out.toString('utf8');
+  });
+
+  def('fwrite', (handle, data, length = null) => {
+    const stream = resolveHandle(handle, 'fwrite');
+    if (!stream) return false;
+    if (!stream.writable) {
+      rt.warning('fwrite(): stream is not writable');
+      return false;
+    }
+    let bytes = Buffer.from(toStr(data), 'utf8');
+    if (length !== null && length !== undefined) bytes = bytes.subarray(0, Math.max(0, Math.trunc(toNum(length))));
+    try {
+      const written = fs.writeSync(stream.fd, bytes, 0, bytes.length, stream.append ? null : stream.pos);
+      if (!stream.append) stream.pos += written;
+      return written;
+    } catch (error) {
+      rt.warning(`fwrite(): ${error.message}`);
+      return false;
+    }
+  });
+
+  def('fputs', (handle, data, length = null) => rt.functions.get('fwrite')(handle, data, length));
+
+  def('feof', (handle) => {
+    const stream = resolveHandle(handle, 'feof');
+    if (!stream) return true;
+    return stream.eof && stream.buffer.length === 0;
+  });
+
+  def('fseek', (handle, offset, whence = 0) => {
+    const stream = resolveHandle(handle, 'fseek');
+    if (!stream) return -1;
+    const size = (() => { try { return fs.fstatSync(stream.fd).size; } catch { return 0; } })();
+    const base = whence === 1 ? stream.pos : whence === 2 ? size : 0;
+    stream.pos = Math.max(0, base + Math.trunc(toNum(offset)));
+    stream.buffer = Buffer.alloc(0);
+    stream.eof = false;
+    return 0;
+  });
+  def('rewind', (handle) => rt.functions.get('fseek')(handle, 0, 0));
+  def('ftell', (handle) => {
+    const stream = resolveHandle(handle, 'ftell');
+    return stream ? stream.pos - stream.buffer.length : false;
+  });
+  def('fflush', (handle) => (handle && handle.__jhpFile ? true : false));
+
+  def('fclose', (handle) => {
+    const stream = resolveHandle(handle, 'fclose');
+    if (!stream) return false;
+    try { fs.closeSync(stream.fd); } catch { /* already gone */ }
+    handles.delete(stream.id);
+    return true;
+  });
+
+  def('stream_get_contents', (handle, length = -1, offset = -1) => {
+    const stream = resolveHandle(handle, 'stream_get_contents');
+    if (!stream) return false;
+    if (toNum(offset) >= 0) rt.functions.get('fseek')(stream, offset, 0);
+    const want = toNum(length) < 0 ? Infinity : Math.trunc(toNum(length));
+    fill(stream, want === Infinity ? Infinity : stream.buffer.length + want);
+    const take = want === Infinity ? stream.buffer.length : Math.min(want, stream.buffer.length);
+    const out = stream.buffer.subarray(0, take);
+    stream.buffer = stream.buffer.subarray(take);
+    return out.toString('utf8');
+  });
+
+  /* Minimal CSV: one record per line; embedded newlines inside quoted fields are
+   * not supported (PHP's own fgetcsv handles them, but the template use cases
+   * are "read the spreadsheet export", not RFC 4180 torture tests). */
+  const parseCsvLine = (line, delimiter, enclosure) => {
+    const text = line.replace(/\r?\n$/, '');
+    if (!text.length) return [];
+    const fields = [];
+    let current = '';
+    let quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (quoted) {
+        if (ch === enclosure) {
+          if (text[i + 1] === enclosure) { current += enclosure; i++; }
+          else quoted = false;
+        } else current += ch;
+      } else if (ch === enclosure) {
+        quoted = true;
+      } else if (ch === delimiter) {
+        fields.push(current);
+        current = '';
+      } else current += ch;
+    }
+    fields.push(current);
+    return fields;
+  };
+
+  def('fgetcsv', (handle, length = null, delimiter = ',', enclosure = '"', escape = '\\') => {
+    const line = rt.functions.get('fgets')(handle, length);
+    if (line === false) return false;
+    if (line === '') return [null];
+    return parseCsvLine(line, toStr(delimiter), toStr(enclosure));
+  });
+
+  def('fputcsv', (handle, fields, delimiter = ',', enclosure = '"') => {
+    const sep = toStr(delimiter);
+    const quote = toStr(enclosure);
+    const row = toArray(fields)
+      .map((field) => {
+        const text = toStr(field);
+        const needs = text.includes(sep) || text.includes(quote) || /[\r\n]/.test(text);
+        return needs ? quote + text.split(quote).join(quote + quote) + quote : text;
+      })
+      .join(sep) + '\n';
+    return rt.functions.get('fwrite')(handle, row);
+  });
 
   // ------------------------------------------------------------ reading
 

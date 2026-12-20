@@ -47,6 +47,8 @@ export function install(rt) {
   def('is_finite', (v) => Number.isFinite(toNum(v)));
   def('is_infinite', (v) => !Number.isFinite(toNum(v)));
 
+  def('pi', () => Math.PI);
+
   def('max', (...args) => {
     const values = args.length === 1 ? toArray(args[0]) : args;
     if (!values.length) return false;
