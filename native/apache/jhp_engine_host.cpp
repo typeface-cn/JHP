@@ -11,6 +11,11 @@
  * the two `extern "C"` functions below.
  */
 
+// winsock2.h must precede windows.h; NOMINMAX keeps windows.h from defining the
+// min/max macros, which collide with std::min/std::max inside the v8 headers
+// that <node.h> pulls in (MSVC warns C4003 all over v8-function-callback.h).
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>

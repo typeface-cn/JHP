@@ -66,12 +66,17 @@ New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 # /c only: every source is compiled to .obj first and linked once at the end.
 # (`cl /LD source.c` would try to link a DLL out of a single translation unit and
 # fail with unresolved apr_*/jhp_engine_* symbols.)
+#
+# C4251/C4275 are switched off: <node.h> drags in the whole of v8.h, and v8's own
+# headers trip those two warnings hundreds of times without anything being wrong.
 $common = @(
     '/nologo',
     '/c',
     '/O2',
     '/MD',
     '/W3',
+    '/wd4251',
+    '/wd4275',
     '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS',
     '/DWIN32',
@@ -87,8 +92,10 @@ Write-Host 'apache-module: compiling mod_jhp.c (/TC)'
 & cl.exe @common /TC $moduleSource
 if ($LASTEXITCODE -ne 0) { throw 'compiling mod_jhp.c failed' }
 
-Write-Host 'apache-module: compiling jhp_engine_host.cpp (/TP)'
-& cl.exe @common /TP $hostSource
+# node.h (and the v8 headers it pulls in) need C++17: std::string_view,
+# std::optional and nested namespace definitions are used unconditionally.
+Write-Host 'apache-module: compiling jhp_engine_host.cpp (/TP /std:c++17)'
+& cl.exe @common /TP /std:c++17 /EHsc $hostSource
 if ($LASTEXITCODE -ne 0) { throw 'compiling jhp_engine_host.cpp failed' }
 
 $objects = Get-ChildItem -Path $objDir -Filter '*.obj' | ForEach-Object { $_.FullName }

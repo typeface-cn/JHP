@@ -31,6 +31,10 @@
 #  ifndef BUILDING_NODE_EXTENSION
 #    define BUILDING_NODE_EXTENSION 1
 #  endif
+   // Keep windows.h from defining the min/max macros: <node.h> drags in the v8
+   // headers, which use std::min/std::max (MSVC warns C4003 otherwise).
+#  define NOMINMAX
+#  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
 #endif
 
