@@ -166,13 +166,19 @@ function Copy-Tree($source, $target, [string[]]$exclude) {
 # Windows builds; ship the redistributable next to them so no VC++ install is
 # required on the target machine.
 if ($env:VCToolsRedistDir) {
-    $crt = Get-ChildItem -Path $env:VCToolsRedistDir -Recurse -Filter 'vcruntime140.dll' -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -match 'x64' } |
-        Select-Object -First 1
+    # Prefer the desktop x64 CRT (VC\Redist\MSVC\<ver>\x64\Microsoft.VC143.CRT).
+    # `VCToolsRedistDir` also contains onecore\x64 and arm64 variants; the onecore
+    # set is built for UWP-ish targets and must not be shipped with a console app.
+    $crtCandidates = Get-ChildItem -Path $env:VCToolsRedistDir -Recurse -Filter 'vcruntime140.dll' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch 'onecore|arm64|arm\\' }
+    $crt = $crtCandidates | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+    if (-not $crt) { $crt = $crtCandidates | Select-Object -First 1 }
     if ($crt) {
         Get-ChildItem -Path $crt.Directory.FullName -Filter '*.dll' |
             ForEach-Object { Copy-Item $_.FullName $OutDir -Force }
         Write-Host "staging: MSVC runtime from $($crt.Directory.FullName)"
+    } else {
+        Write-Host 'staging: no MSVC runtime found under VCToolsRedistDir'
     }
 }
 
@@ -216,44 +222,55 @@ JHPBodyLimit 16M
 '@ | Set-Content -Path (Join-Path $OutDir 'mod_jhp.conf') -Encoding ASCII
 
 # ------------------------------------------------------------------ 7. smoke
+# The smoke test runs with the payload as the working directory, the way an
+# operator would after unzipping it. That also proves the install is
+# self-contained: jhp.ini, ext\ and examples\ must all resolve from the binary's
+# own directory, not from wherever the build happened to run.
 if (-not $SkipTests -and -not $SkipFrontends) {
     Write-Step 'smoke test'
-    $exe = Join-Path $OutDir 'jhp.exe'
-    $size = (Get-Item $exe).Length
-    if ($size -gt 2MB) { throw "jhp.exe is $size bytes - it should be a thin front-end" }
+    Push-Location $OutDir
+    try {
+        $exe = Join-Path $OutDir 'jhp.exe'
+        $size = (Get-Item $exe).Length
+        if ($size -gt 2MB) { throw "jhp.exe is $size bytes - it should be a thin front-end" }
 
-    & $exe -v
-    if ($LASTEXITCODE -ne 0) { throw 'jhp.exe -v failed' }
+        & $exe -v
+        if ($LASTEXITCODE -ne 0) { throw 'jhp.exe -v failed' }
 
-    $answer = & $exe -r 'echo 6*7;'
-    if ($answer -notmatch '42') { throw "unexpected -r output: $answer" }
+        $answer = & $exe -r 'echo 6*7;'
+        if ($answer -notmatch '42') { throw "unexpected -r output: $answer" }
 
-    $modules = & $exe -m
-    if ($modules -notmatch 'apcu') { throw 'apcu extension was not loaded by jhp.exe' }
-
-    if (Test-Path (Join-Path $OutDir 'jhp-fpm.exe')) {
-        & (Join-Path $OutDir 'jhp-fpm.exe') -v
-        if ($LASTEXITCODE -ne 0) { throw 'jhp-fpm.exe -v failed' }
-    }
-
-    if (Test-Path (Join-Path $OutDir 'jhp-cgi.exe')) {
-        $saved = @{
-            REQUEST_METHOD  = $env:REQUEST_METHOD
-            SCRIPT_FILENAME = $env:SCRIPT_FILENAME
-            SCRIPT_NAME     = $env:SCRIPT_NAME
-            REMOTE_ADDR     = $env:REMOTE_ADDR
+        $modules = & $exe -m
+        if ($modules -notmatch 'apcu') {
+            throw "apcu extension was not loaded by jhp.exe (extension_dir=$OutDir\ext):`n$modules"
         }
-        $env:REQUEST_METHOD = 'GET'
-        $env:SCRIPT_FILENAME = Join-Path $OutDir 'examples\www\demo\json.jhp'
-        $env:SCRIPT_NAME = '/demo/json.jhp'
-        $env:REMOTE_ADDR = '127.0.0.1'
-        # Empty stdin keeps the CGI SAPI from waiting on an interactive console.
-        $cgi = ('' | & (Join-Path $OutDir 'jhp-cgi.exe') | Out-String)
-        foreach ($key in $saved.Keys) {
-            if ($null -eq $saved[$key]) { Remove-Item "Env:\$key" -ErrorAction SilentlyContinue }
-            else { Set-Item "Env:\$key" $saved[$key] }
+
+        if (Test-Path (Join-Path $OutDir 'jhp-fpm.exe')) {
+            & (Join-Path $OutDir 'jhp-fpm.exe') -v
+            if ($LASTEXITCODE -ne 0) { throw 'jhp-fpm.exe -v failed' }
         }
-        if ($cgi -notmatch 'Status: 200') { throw "jhp-cgi.exe did not answer 200: $cgi" }
+
+        if (Test-Path (Join-Path $OutDir 'jhp-cgi.exe')) {
+            $saved = @{
+                REQUEST_METHOD  = $env:REQUEST_METHOD
+                SCRIPT_FILENAME = $env:SCRIPT_FILENAME
+                SCRIPT_NAME     = $env:SCRIPT_NAME
+                REMOTE_ADDR     = $env:REMOTE_ADDR
+            }
+            $env:REQUEST_METHOD = 'GET'
+            $env:SCRIPT_FILENAME = Join-Path $OutDir 'examples\www\demo\json.jhp'
+            $env:SCRIPT_NAME = '/demo/json.jhp'
+            $env:REMOTE_ADDR = '127.0.0.1'
+            # Empty stdin keeps the CGI SAPI from waiting on an interactive console.
+            $cgi = ('' | & (Join-Path $OutDir 'jhp-cgi.exe') | Out-String)
+            foreach ($key in $saved.Keys) {
+                if ($null -eq $saved[$key]) { Remove-Item "Env:\$key" -ErrorAction SilentlyContinue }
+                else { Set-Item "Env:\$key" $saved[$key] }
+            }
+            if ($cgi -notmatch 'Status: 200') { throw "jhp-cgi.exe did not answer 200: $cgi" }
+        }
+    } finally {
+        Pop-Location
     }
 
     Write-Host 'smoke test: ok'

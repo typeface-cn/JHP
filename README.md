@@ -254,7 +254,13 @@ session.name = JHPSESSID
 listen = "127.0.0.1:9000"
 ```
 
-查找顺序：`-c` 指定 → 当前目录 `jhp.ini` → 脚本目录 → 内置默认值。`-n` 忽略所有 ini。
+查找顺序：`-c` 指定 → `JHP_INI` 环境变量 → 当前目录 `jhp.ini` → 脚本目录 → 内置默认值。
+`-n` 忽略所有 ini。
+
+`extension_dir` 是"安装属性"（和 PHP 一样）：相对路径按 **JHP 自己的根目录**解析，也就是
+`jhp.exe` 和 `jhp-runtime.cjs` 所在目录，而不是当前工作目录。所以从任何地方
+`cd` 过去执行 `C:\jhp\jhp.exe`，扩展永远来自 `C:\jhp\ext`，不会被当前目录里同名的
+`ext/` 顶掉；要指到别处就写绝对路径，或用 `-d extension_dir=D:/my/ext`。
 
 ## 7. 错误与调试
 

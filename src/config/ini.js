@@ -134,10 +134,11 @@ export function findIniFile(explicit) {
 }
 
 export class Config {
-  constructor(values = {}, { file = null, baseDir = process.cwd() } = {}) {
+  constructor(values = {}, { file = null, baseDir = process.cwd(), appRoot = APP_ROOT } = {}) {
     this.values = { ...DEFAULT_INI, ...values };
     this.file = file;
     this.baseDir = baseDir;
+    this.appRoot = appRoot;
     this.extensions = this.#collectExtensions(values);
   }
 
@@ -148,9 +149,22 @@ export class Config {
     return list.map((s) => String(s).trim()).filter(Boolean);
   }
 
-  /** Path of the extension directory (absolute). */
+  /**
+   * Path of the extension directory (absolute).
+   *
+   * `extension_dir` is an *install* property, like PHP's: a relative value
+   * (`./ext`, the default) is resolved against JHP's own root — the directory
+   * owning the binary and `jhp-runtime.cjs` — never against the working
+   * directory. Otherwise running `jhp.exe` from a source checkout or from a
+   * site directory would pick up an unrelated `ext/` that has no binaries.
+   */
   get extensionDir() {
-    return path.resolve(this.baseDir, String(this.values.extension_dir || 'ext'));
+    const raw = String(this.values.extension_dir || 'ext');
+    if (path.isAbsolute(raw)) return path.normalize(raw);
+    // A Windows-style path in a shared ini is absolute even when parsed on a
+    // POSIX host, so keep it intact rather than joining it onto appRoot.
+    if (path.win32.isAbsolute(raw)) return path.win32.normalize(raw);
+    return path.resolve(this.appRoot, raw);
   }
 
   get docRoot() {
@@ -213,8 +227,8 @@ export class Config {
     return { ...this.values };
   }
 
-  static load(file, { baseDir } = {}) {
-    if (!file) return new Config({}, { baseDir: baseDir || process.cwd() });
+  static load(file, { baseDir, appRoot } = {}) {
+    if (!file) return new Config({}, { baseDir: baseDir || process.cwd(), appRoot });
     const text = fs.readFileSync(file, 'utf8');
     const { entries } = parseIni(text);
     const values = {};
@@ -228,12 +242,16 @@ export class Config {
         values[key] = entry.value;
       }
     }
-    return new Config(values, { file, baseDir: baseDir || path.dirname(file) });
+    return new Config(values, { file, baseDir: baseDir || path.dirname(file), appRoot });
   }
 
   /** Applies `-d key=value` overrides. */
   withOverrides(overrides = {}) {
-    const clone = new Config({ ...this.values }, { file: this.file, baseDir: this.baseDir });
+    const clone = new Config({ ...this.values }, {
+      file: this.file,
+      baseDir: this.baseDir,
+      appRoot: this.appRoot,
+    });
     for (const [key, value] of Object.entries(overrides)) clone.set(key, value);
     return clone;
   }
