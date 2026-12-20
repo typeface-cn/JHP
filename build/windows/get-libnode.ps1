@@ -80,39 +80,66 @@ if (-not (Test-Path $builtDll)) {
 Copy-Item -Path $builtDll -Destination $runtimeDll -Force
 
 # The stock import library records the name `libnode.dll`; regenerate it so the
-# front-ends import from `jhp8ts.dll`.
-$defFile = Join-Path $Destination 'jhp8ts.def'
-$lines = & dumpbin /nologo /exports $runtimeDll
-$names = New-Object System.Collections.Generic.List[string]
-foreach ($line in $lines) {
-    $match = [regex]::Match($line, '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$')
-    if ($match.Success) {
-        $name = $match.Groups[1].Value
-        if ($name -notmatch '^\[NONAME\]$' -and $name -ne 'name') { $names.Add($name) }
-    }
+# front-ends and the extensions import from `jhp8ts.dll`. The export list comes
+# from `out\Release\node.def` (written by Node itself from the real export table)
+# with `dumpbin /exports` only as a fallback — see build\windows\node-exports.ps1.
+. (Join-Path $PSScriptRoot 'node-exports.ps1')
+
+$defSource = @(
+    'out\Release\node.def',
+    'out\Release\obj\node.def',
+    'out\Release\obj\global_intermediate\node.def'
+) | ForEach-Object { Join-Path $sourceDir $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if (-not $defSource) {
+    $found = Get-ChildItem -Path (Join-Path $sourceDir 'out\Release') -Filter 'node.def' -Recurse -File -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($found) { $defSource = $found.FullName }
 }
 
+$names = @(Get-NodeExportList -DllPath $runtimeDll -DefPath $defSource)
+
 if ($names.Count -lt 100) {
-    throw "only $($names.Count) exports found in libnode.dll — dumpbin parsing failed"
+    throw "cannot read the export table of $runtimeDll ($($names.Count) symbols) — refusing to build an empty jhp8ts.lib"
 }
 
 # The front-ends only need one symbol: node::Start(argc, argv). If the DLL does
 # not export it the link fails much later with an unhelpful LNK2019, so check now.
-$start = $names | Where-Object { $_ -eq 'Start' -or $_ -like '*Start@node@@*' } | Select-Object -First 1
+$start = $names | Where-Object { $_ -match '^\?Start@node@@' -or $_ -eq 'Start' } | Select-Object -First 1
 if (-not $start) {
     $sample = ($names | Select-Object -First 8) -join ', '
     throw "libnode.dll does not export node::Start — cannot build the front-ends. First exports: $sample"
 }
 Write-Host "libnode: node::Start exported as $start"
 
+# The apcu extension imports napi_* from this DLL; say so now instead of letting
+# the addon link fail with a wall of LNK2019s.
+$napiCount = @($names | Where-Object { $_ -match '^napi_' }).Count
+Write-Host "libnode: $($names.Count) exported symbols, $napiCount of them napi_*"
+if ($napiCount -lt 50) {
+    Write-Warning 'very few napi_* exports — ext\apcu may fail to link against jhp8ts.lib'
+}
+
+$defFile = Join-Path $Destination 'jhp8ts.def'
 $builder = New-Object System.Text.StringBuilder
 [void]$builder.AppendLine('LIBRARY jhp8ts.dll')
 [void]$builder.AppendLine('EXPORTS')
 foreach ($name in $names) { [void]$builder.AppendLine("    $name") }
 Set-Content -Path $defFile -Value $builder.ToString() -Encoding ASCII
 
-& lib /nologo "/def:$defFile" /machine:x64 "/out:$importLib"
+& lib.exe /nologo "/def:$defFile" /machine:x64 "/out:$importLib"
 if ($LASTEXITCODE -ne 0) { throw "lib.exe failed to build $importLib" }
+if (-not (Test-Path $importLib)) { throw "import library was not produced: $importLib" }
+
+# Sanity-check the archive: it has to name jhp8ts.dll (not libnode.dll) and it has
+# to carry the node::Start import, otherwise every front-end would fail to link.
+$blob = [System.IO.File]::ReadAllText($importLib, [System.Text.Encoding]::GetEncoding(28591))
+if ($blob.IndexOf('jhp8ts.dll', [System.StringComparison]::Ordinal) -lt 0) {
+    throw "$importLib does not reference jhp8ts.dll — the LIBRARY line in $defFile was ignored"
+}
+if ($blob.IndexOf($start, [System.StringComparison]::Ordinal) -lt 0) {
+    throw "$importLib does not import $start"
+}
 
 $size = [math]::Round((Get-Item $runtimeDll).Length / 1MB, 1)
 Write-Host "libnode: $runtimeDll ($size MiB, $($names.Count) exports)"

@@ -63,9 +63,12 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutFile) | Out-Nu
 $objDir = Join-Path $env:TEMP ("jhp-apachemod-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 
+# /c only: every source is compiled to .obj first and linked once at the end.
+# (`cl /LD source.c` would try to link a DLL out of a single translation unit and
+# fail with unresolved apr_*/jhp_engine_* symbols.)
 $common = @(
     '/nologo',
-    '/LD',
+    '/c',
     '/O2',
     '/MD',
     '/W3',
@@ -92,12 +95,12 @@ $objects = Get-ChildItem -Path $objDir -Filter '*.obj' | ForEach-Object { $_.Ful
 if (-not $objects) { throw 'no object files were produced' }
 
 Write-Host 'apache-module: linking'
+# `link /DLL` uses DllMainCRTStartup as the entry point, exactly like `cl /LD`.
 $linkArgs = @(
     '/nologo',
     '/DLL',
     "/OUT:$OutFile"
 ) + $objects + @(
-    '/link',
     "/LIBPATH:$apacheLib",
     'libhttpd.lib',
     'libaprutil-1.lib',

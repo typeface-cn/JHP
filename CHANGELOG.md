@@ -1,5 +1,21 @@
 # 变更记录
 
+## 未发布
+
+Windows 构建管线的修复（第 3–4 轮 CI）：
+
+- `get-libnode.ps1` 不再爬 `dumpbin /exports` 的文本。导出表改读 Node 自己生成的
+  `out\Release\node.def`（`tools/gen_node_def.cc` 解析 PE 导出目录写出的
+  `符号 = libnode.符号` 转发清单），去掉转发目标、换成 `LIBRARY jhp8ts.dll` 后
+  用 `lib /def` 重建导入库。解析逻辑抽到 `build/windows/node-exports.ps1`，
+  `dumpbin` 只作兜底，解析失败会把原始输出前 25 行打进日志。
+- `build-apache-module.ps1` 编译阶段改用 `/c`，最后用 `link /DLL` 一次链接。
+  原来把 `/LD` 放在单文件编译命令上，`cl` 会立刻尝试链接一个只有半个模块的 DLL，
+  必然 `LNK2019`（`jhp_engine_*`、`apr_*` 全部未解析）。
+- `jhp8ts.lib` 生成后校验 `node::Start` 与 `napi_*` 是否都在导出表里，
+  把“链接阶段才炸”的问题提前到这一步报出来。
+- README 补充 `workflow_dispatch` 里 Apache zip URL 输入框的填法与原因。
+
 ## 0.1.7
 
 Windows 发行形态改为 PHP 式拆分（不再是一个 SAPI 一份运行时）：

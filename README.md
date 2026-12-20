@@ -362,7 +362,9 @@ vcbuild.bat release dll nosign x64     # → out\Release\libnode.dll + libnode.l
 
 1. 下载 `node-v<ver>.tar.gz`，跑上面这条（首次 30–60 分钟，之后靠 `.cache/libnode` 复用）；
 2. 把 `libnode.dll` 复制成 `jhp8ts.dll`；
-3. 用 `dumpbin /exports` 取出导出表，写 `.def`，再 `lib /def /machine:x64` 生成 `jhp8ts.lib`——必须重建，因为原 `libnode.lib` 里写的模块名是 `libnode.dll`，光改文件名链接会找不到。
+3. 重建导入库 `jhp8ts.lib`——必须重建，因为原 `libnode.lib` 里写的模块名是 `libnode.dll`，光改文件名链接会找不到。
+
+导出表不靠爬 `dumpbin` 的文本，而是直接读 Node 自己生成的 `out\Release\node.def`：`tools/gen_node_def.cc` 会解析 `libnode.dll` 的 PE 导出目录，为每个符号写一条 `符号 = libnode.符号` 的转发项（正是这条机制让 node.exe 能替 Windows 扩展导出整套 API）。把转发目标去掉、换成 `LIBRARY jhp8ts.dll`，再 `lib /def /machine:x64` 就得到 `jhp8ts.lib`。解析逻辑在 `build/windows/node-exports.ps1`，`dumpbin /exports` 只在没有 `node.def` 时兜底，且解析失败会把原始输出的前 25 行打进日志。
 
 ### 本地构建
 
@@ -455,6 +457,20 @@ location ~ \.jhp$ {
 
 1. **Tests (Linux)** — 便宜的前置门禁：`bash ext/apcu/build.sh` 编出 `jhp_apcu.node`（借 runner 自带的 node 头文件）→ `node tests/run.mjs`（29 项）→ `node build/bundle.mjs` → 从 bundle 直接跑 CLI / `-r` / `JHP_SAPI=fpm` / `-m` / CGI 五个入口的冒烟。模板、编译器、引擎的问题在这里就被拦住，不浪费 Windows 机时。
 2. **Build (Windows x64)** — `windows-2022` + Node 22 + MSVC x64：装 esbuild → 下 Apache Lounge → 下 Node 头文件 → `actions/cache` 命中 `.cache/libnode/{jhp8ts.dll,jhp8ts.lib}` 就跳过编译 Node（key = `jhp8ts-<node版本>-win64-v1`），没命中才跑 30–60 分钟的 `vcbuild.bat dll` → 编 5 个前端 + Apache 模块 + apcu → 打包 → 冒烟 → 上传 `jhp-win64` 与 `jhp-win64-binaries` 两个 artifact；`v*` tag 自动附到 Release。
+
+手工触发（`workflow_dispatch`）时会问一个输入框 **Override the Apache Lounge httpd win64 zip URL**：
+
+- **留空就行**（推荐）。`get-apache.ps1` 会去 `/download/VS17/` 与 `/download/` 索引页找当前最新的 `httpd-2.4.*Win64*.zip`，按 VS17 优先、版本号倒序试，每个候选都校验 zip 魔数 + 大小；都不行再退回内置的两条实测可用直链。
+- 只有要**锁定某个特定版本**时才填，且必须是 zip 直链（不是下载页），必须是 Win64、优先 VS17（v143，和 VS2022 工具集一致）。填了之后脚本**只试这一条**，失败即报错，不再回退——所以别填过期链接。
+
+两条当前实测可用的直链：
+
+```
+https://www.apachelounge.com/download/VS17/binaries/httpd-2.4.66-251206-Win64-VS17.zip
+https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip
+```
+
+> 顺带一句：Apache Lounge 的下载会从 https 跳到 http，`Invoke-WebRequest` 默认拒绝跟随这种跳转（会报 `Cannot follow an insecure redirection`），所以脚本优先用 `curl.exe -fL` 下载。
 
 ## 12. 许可
 
