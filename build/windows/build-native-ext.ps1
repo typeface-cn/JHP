@@ -53,7 +53,11 @@ $clArgs = @(
     $Source,
     '/link',
     $importLib,
-    "/OUT:$OutFile"
+    "/OUT:$OutFile",
+    # cl /LD otherwise leaves jhp_apcu.lib/.exp beside the DLL (or in the repo
+    # root when /OUT points elsewhere); keep them in the temp obj dir.
+    ('/IMPLIB:{0}' -f (Join-Path $objDir 'jhp_apcu.lib')),
+    ('/PDB:{0}' -f (Join-Path $objDir 'jhp_apcu.pdb'))
 )
 
 Write-Host "native-ext: compiling $Source"

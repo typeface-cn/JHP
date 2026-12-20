@@ -24,6 +24,16 @@
   `vsprintf`、`mb_convert_encoding`（GBK→UTF-8）、`serialize` 往返、`soundex`、
   `sscanf`、`pi`。
 - README 第 3 节重写成「手册章节 → 覆盖」表，列出的函数名逐条对着源码核过。
+- 闭合标签放宽：`<?js … ?>` 也能用（不必写 `js?>`），PHP 习惯的模板直接能跑；
+  字符串/注释/正则里的 `?>` 不会被误判为闭合。
+- `jhp -r` 两种写法都支持：裸 JS（`-r 'echo 6*7;'`，自动包标签）与完整模板
+  （`-r "<?js= 'hi' ?>"`，原样编译）；之前后者会因被二次包裹而报
+  `Unexpected token '<'`。
+- 发行包不再夹带链接中间件：`build-apache-module.ps1` 与 `build-native-ext.ps1` 把
+  `/IMPLIB`、`/PDB` 指到 `%TEMP%`，`build.ps1` 打包前再清一次 `*.lib`/`*.exp`/`*.pdb`/
+  `*.obj`。之前 `dist\win64` 里会多出 `jhp8apache2_4.lib`/`.exp` 并被打进 zip。
+- README 体积表换成 Windows 实测值（`jhp8ts.dll` 107.6 MiB、前端 36.5 KiB、
+  `jhp-runtime.cjs` 247 KiB、zip 34.5 MiB）。
 
 ### `jhpinfo()` / `phpinfo()`
 

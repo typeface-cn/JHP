@@ -61,9 +61,19 @@ function previousSignificantChar(source, pos) {
  * Scan JavaScript source starting at `pos` until the closing tag is found at
  * top level (i.e. not inside a string, template literal, comment or regexp).
  *
- * @returns {{ end: number, terminated: boolean }}
+ * Several candidates are allowed so `js?>` and a bare `?>` (PHP habit) both
+ * close a block; the first matching candidate in the list wins.
+ *
+ * @returns {{ end: number, terminated: boolean, tag: string|null }}
  */
-function scanCode(source, pos, closeTag) {
+function scanCode(source, pos, closeTags) {
+  const candidates = Array.isArray(closeTags) ? closeTags : [closeTags];
+  const matchClose = (at) => {
+    for (const tag of candidates) {
+      if (source.startsWith(tag, at)) return tag;
+    }
+    return null;
+  };
   const stack = ['code'];
   const braceDepth = [0];
   let i = pos;
@@ -77,7 +87,8 @@ function scanCode(source, pos, closeTag) {
 
     switch (ctx) {
       case 'code': {
-        if (source.startsWith(closeTag, i)) return { end: i, terminated: true };
+        const tag = matchClose(i);
+        if (tag !== null) return { end: i, terminated: true, tag };
 
         if (ch === "'") { stack.push('single'); i++; continue; }
         if (ch === '"') { stack.push('double'); i++; continue; }
@@ -195,7 +206,7 @@ function scanCode(source, pos, closeTag) {
     }
   }
 
-  return { end: source.length, terminated: false };
+  return { end: source.length, terminated: false, tag: null };
 }
 
 /**
@@ -207,7 +218,11 @@ function scanCode(source, pos, closeTag) {
  */
 export function tokenize(source, options = {}) {
   const openTag = options.openTag || OPEN_TAG;
-  const closeTag = options.closeTag || CLOSE_TAG;
+  // `js?>` is the documented form; a bare `?>` is accepted too because that is
+  // what people (and PHP) write by reflex. A custom close tag stays strict.
+  const closeTags = options.closeTag
+    ? [options.closeTag].concat(options.closeTag === CLOSE_TAG ? ['?>'] : [])
+    : [CLOSE_TAG, '?>'];
   const lineStarts = computeLineStarts(source);
   const segments = [];
   let pos = 0;
@@ -245,7 +260,7 @@ export function tokenize(source, options = {}) {
       codeStart++;
     }
 
-    const { end } = scanCode(source, codeStart, closeTag);
+    const { end, tag } = scanCode(source, codeStart, closeTags);
     const content = source.slice(codeStart, end);
 
     segments.push({
@@ -255,12 +270,13 @@ export function tokenize(source, options = {}) {
       offset: codeStart,
     });
 
-    if (!source.startsWith(closeTag, end)) {
+    if (!tag) {
       // Unterminated block: keep everything until EOF and let the compiler
       // report a proper parse error.
       segments.push({
         type: 'parse-error',
-        content: 'Unterminated code block: missing closing tag "' + closeTag + '"',
+        content: 'Unterminated code block: missing closing tag '
+          + closeTags.map((t) => '"' + t + '"').join(' or '),
         line: lineOf(lineStarts, open),
         offset: open,
       });
@@ -268,7 +284,7 @@ export function tokenize(source, options = {}) {
       break;
     }
 
-    pos = end + closeTag.length;
+    pos = end + tag.length;
     eatLeadingNewline = true;
   }
 

@@ -103,10 +103,15 @@ if (-not $objects) { throw 'no object files were produced' }
 
 Write-Host 'apache-module: linking'
 # `link /DLL` uses DllMainCRTStartup as the entry point, exactly like `cl /LD`.
+# /IMPLIB and /PDB are redirected into the throw-away obj dir: by default the
+# linker drops `jhp8apache2_4.lib`/`.exp` next to /OUT, which then leak into
+# dist\win64 and end up inside the release zip (php8apache2_4.dll ships alone).
 $linkArgs = @(
     '/nologo',
     '/DLL',
-    "/OUT:$OutFile"
+    "/OUT:$OutFile",
+    ('/IMPLIB:{0}' -f (Join-Path $objDir 'jhp8apache2_4.lib')),
+    ('/PDB:{0}' -f (Join-Path $objDir 'jhp8apache2_4.pdb'))
 ) + $objects + @(
     "/LIBPATH:$apacheLib",
     'libhttpd.lib',

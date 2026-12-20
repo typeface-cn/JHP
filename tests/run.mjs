@@ -373,6 +373,22 @@ test('cli: -l accepts valid templates', async () => {
   assert.match(stdout, /No syntax errors detected/);
 });
 
+test('syntax: bare ?> closes a block', async () => {
+  const { response } = await render("<?js= 'Hello ' + 'JHP'?><p><?js echo 'A'; ?></p>");
+  assert.equal(response.body, 'Hello JHP<p>A</p>');
+});
+
+test('syntax: ?> inside a string does not close the block', async () => {
+  const { response } = await render("<?js echo 'a?>b'; js?>");
+  assert.equal(response.body, 'a?>b');
+});
+
+test('cli: -r accepts a whole template with tags', async () => {
+  const { code, stdout } = await cli(['-r', "<?js= 'Hello ' + 'JHP'?>"]);
+  assert.equal(code, 0);
+  assert.equal(stdout, 'Hello JHP');
+});
+
 test('cli: -r runs inline code', async () => {
   const { stdout } = await cli(['-r', 'echo 6 * 7;']);
   assert.equal(stdout.trim(), '42');

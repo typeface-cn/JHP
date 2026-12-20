@@ -287,6 +287,16 @@ if (-not $SkipTests -and -not $SkipFrontends) {
 # -------------------------------------------------------------------- 8. zip
 if ($Zip) {
     Write-Step 'packaging zip'
+
+    # Release payloads carry DLLs, not build leftovers. The scripts above already
+    # redirect /IMPLIB and /PDB into %TEMP%, but a stale dist\win64 from an older
+    # build would still smuggle *.lib/*.exp/*.pdb into the zip.
+    $strays = Get-ChildItem -Path $OutDir -Recurse -File -Include '*.lib', '*.exp', '*.pdb', '*.obj'
+    if ($strays) {
+        $strays | ForEach-Object { Write-Host "zip: dropping build leftover $($_.FullName)" }
+        $strays | Remove-Item -Force
+    }
+
     $version = (& $nodeExe -p "require('./package.json').version").Trim()
     $zipPath = Join-Path (Split-Path -Parent $OutDir) "jhp-$version-win64.zip"
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }

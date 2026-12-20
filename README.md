@@ -59,7 +59,8 @@ npm test        # 29 个用例：编译器 / 运行时 / 标准库 / 扩展 / CL
 | --- | --- |
 | `<?js … js?>` | 代码块，不输出 |
 | `<?js= expr js?>` | 输出表达式的值（等同于 `echo expr`） |
-| `js?>` 后的一个换行 | 被吞掉，避免模板里出现空行（与 PHP 一致） |
+| `?>` | 也可以只写 `?>` 收尾（`<?js echo 1; ?>`），PHP 习惯照旧能用 |
+| `js?>` / `?>` 后的一个换行 | 被吞掉，避免模板里出现空行（与 PHP 一致） |
 
 模板里的变量既可以写 `$name`（PHP 风格，会被 `with` 作用域接住），也可以写普通 JS 变量：
 
@@ -174,13 +175,28 @@ jhp -v                          # 版本
 jhp -m                          # 已加载扩展
 jhp -i                          # 生效配置（= jhpinfo() 的文本版）
 jhp -l app.jhp                  # 只做语法检查
-jhp -r 'echo 6 * 7;'            # 直接执行代码
+jhp -r 'echo 6 * 7;'            # 直接执行代码（裸 JS，会自动包标签）
+jhp -r "<?js= 'hi' ?>"          # 也可以贴完整模板
 jhp app.jhp Ada --verbose       # 运行脚本（$argv 可用）
 jhp -d date.timezone=UTC app.jhp
 jhp -S 127.0.0.1:8000 -t www    # 内置服务器
 ```
 
 错误输出带 `Parse error` / `Fatal error` 前缀、代码摘录和 `^` 定位，退出码 255。
+
+**Windows 上写 `-r` 的两个坑**（Windows `cmd.exe` 的规则，不是 JHP 的行为）：
+
+```bat
+:: 对：外层双引号，里面的字符串用单引号
+jhp.exe -r "<?js= 'Hello ' + 'JHP'?>"
+
+:: 错：cmd 不认单引号，而且 <?js 里的 < 会被当成“从文件读输入”，直接报
+::     The filename, directory name, or volume label syntax is incorrect.
+jhp.exe -r '<?js= "Hello " + "JHP"?>'
+```
+
+`<` 和 `>` 是 cmd 的重定向符，必须包在双引号里；单引号在 cmd 里不是引号字符
+（PowerShell 才认）。PowerShell 下两种都行，但涉及 `$` 时要用单引号串。
 
 `jhp -i` 和模板里的 `jhpinfo()` 是同一份数据（`src/runtime/info.js`），后者在不同 SAPI 下自动选格式：
 
@@ -328,7 +344,7 @@ jhp/
 
 | PHP | JHP |
 | --- | --- |
-| `?>` 也可闭合 | 只接受 `js?>`，避免与 JS 三元表达式冲突 |
+| `?>` 也可闭合 | `js?>` 和 `?>` 都行；只认顶层闭合标签，字符串/注释/正则里出现的 `?>` 不算 |
 | `foreach ($a as $k => $v)` | `for (const [k, v] of Object.entries($a))` |
 | `(int)$x`、`@$x` | `parseInt($x, 10)`、`try/catch` |
 | 扩展用 C 写 | 先支持 JS 扩展，再支持 N-API 原生扩展 |
@@ -486,15 +502,21 @@ location ~ \.jhp$ {
 
 ### 体积
 
+实测（Windows x64，Node 22.24.0，0.1.8）：
+
 | 文件 | 大小 |
 | --- | --- |
-| `jhp8ts.dll` | ≈ 70 MB（整个 V8 + Node） |
-| 每个前端 exe | 30–150 KB |
-| `jhp-runtime.cjs` | ≈ 220 KB |
-| `jhp8apache2_4.dll` | ≈ 60 KB |
-| `ext/apcu/jhp_apcu.dll` | ≈ 40 KB |
+| `jhp8ts.dll` | 107.6 MiB（整个 V8 + Node，等于 `libnode.dll`） |
+| 每个前端 exe（×5） | 36.5 KiB |
+| `jhp-runtime.cjs` | 247 KiB |
+| `jhp8apache2_4.dll` | 37.5 KiB |
+| `ext/apcu/jhp_apcu.dll` | 17 KiB |
+| `jhp-0.1.8-win64.zip` | 34.5 MiB |
 
 也就是说：运行时只有一份，加多少个 SAPI 都不增加体积——这正是 PHP 那种拆分的好处。
+
+发行目录只放 DLL 和脚本：`.lib`/`.exp`/`.pdb`/`.obj` 是链接中间件，`/IMPLIB` 与
+`/PDB` 都指向 `%TEMP%`，打包前还会顺手清一遍，和官方 PHP 包一样干净。
 
 ### GitHub Actions
 

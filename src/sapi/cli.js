@@ -287,10 +287,14 @@ export async function runCli(argv) {
     if (config.bool('session.auto_start')) runtime.session_start();
 
     try {
-      // `-r` code is a template body; wrapping it in tags lets the compiler
-      // apply the same rewriting (`echo …;`) as inside a real file.
+      // `-r` code is normally a template body, so it gets wrapped in tags and
+      // the compiler applies the same rewriting (`echo …;`) as in a real file.
+      // But people paste a whole template instead — `-r "<?js= 'x' ?>"` — and
+      // wrapping that again only yields a parse error, so leave it alone when
+      // it already carries tags.
+      const hasTags = /<\?(js|=)?/.test(options.code) && options.code.includes('?>');
       await runtime.executeSource(
-        `<?js\n${options.code}\njs?>`,
+        hasTags ? options.code : `<?js\n${options.code}\njs?>`,
         'Command line code',
       );
     } catch (error) {
