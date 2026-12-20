@@ -374,8 +374,12 @@ vcbuild.bat release dll nosign x64     # → out\Release\libnode.dll + libnode.l
 # 1. Apache 头文件与导入库（Apache Lounge win64 包，含 include\ 与 lib\）
 pwsh build/windows/get-apache.ps1 -Destination .cache/apache
 
-# 2. Node 官方 win-x64 zip（只要 include\node 下的头文件）
-#    解开 node-v22.x.x-win-x64.zip 到 .cache/node
+# 2. Node 头文件：官方 win-x64 zip 里没有 include\，要下 headers 包
+#    （node-gyp 在 Windows 上用的也是这个，约 10 MB）
+curl.exe -fL -o .cache/node/headers.tar.gz https://nodejs.org/dist/v22.x.x/node-v22.x.x-headers.tar.gz
+tar -xzf .cache/node/headers.tar.gz -C .cache/node
+#    → .cache/node/include/node/{node.h, node_api.h, v8.h, …}
+#    不想手动做也行：build.ps1 发现缺 node.h 会自动下这个包。
 
 # 3. 一条命令出全套产物（第一次会先编译 Node，30–60 分钟）
 pwsh build/windows/build.ps1 `
@@ -393,7 +397,8 @@ pwsh build/windows/build.ps1 `
 | `build/windows/get-apache.ps1` | 抓 Apache Lounge win64 包并解出 `include/` `lib/` |
 | `build/windows/get-libnode.ps1` | `vcbuild.bat dll` → `jhp8ts.dll` + 重建 `jhp8ts.lib` |
 | `build/windows/build-frontends.ps1` | 一次编译 5 个前端 exe，链 `jhp8ts.lib` |
-| `build/windows/build-apache-module.ps1` | `cl /LD` 编 `jhp8apache2_4.dll`（`libhttpd.lib` + `libapr-1.lib` + `libaprutil-1.lib` + `jhp8ts.lib`） |
+| `build/windows/build-apache-module.ps1` | 编 `jhp8apache2_4.dll`：两个编译单元各自 `/c`，最后 `link /DLL`（`libhttpd.lib` + `libapr-1.lib` + `libaprutil-1.lib` + `jhp8ts.lib`） |
+| `build/windows/node-exports.ps1` | 读 `node.def`（或兜底 `dumpbin /exports`）拿导出表，供重建 `jhp8ts.lib` 用 |
 | `build/windows/build-native-ext.ps1` | 编 `ext/apcu/jhp_apcu.dll`（链 `jhp8ts.lib`，`/std:c11`） |
 | `build/windows/build.ps1` | 串起全部步骤 + 暂存 + 冒烟测试 + 压缩 |
 

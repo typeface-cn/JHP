@@ -93,10 +93,14 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "node $version"
 
-      # The cache holds the 70 MB runtime built from sources; a cold run pays
+      # The cache holds the ~108 MB runtime built from sources; a cold run pays
       # 30-60 minutes of V8/Node compilation, a warm run pays nothing.
-      - name: Cache the runtime DLL (libnode)
-        uses: actions/cache@v4
+      # restore/save are split so the runtime survives a later step failing: a
+      # plain actions/cache only saves in its post step, i.e. never on failure,
+      # and every red run would cost another 40 minutes of Node compilation.
+      - name: Restore the runtime DLL (libnode)
+        id: libnode-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             .cache/libnode/jhp8ts.dll
@@ -130,18 +134,28 @@ jobs:
         shell: pwsh
         run: ./build/windows/get-apache.ps1 -Destination .cache/apache -Url "$env:APACHE_URL"
 
+      # The official win-x64 zip ships node.exe but *no* headers, so the engine
+      # bundle cannot be compiled against it. node-gyp has the same problem and
+      # solves it by fetching the headers tarball; do the same. Result:
+      # .cache/node/include/node/{node.h,node_api.h,v8.h,...}
       - name: Download Node headers
         shell: pwsh
         run: |
           $version = node -p "process.versions.node"
-          $url = "https://nodejs.org/dist/v$version/node-v$version-win-x64.zip"
+          $url = "https://nodejs.org/dist/v$version/node-v$version-headers.tar.gz"
           Write-Host "downloading $url"
           New-Item -ItemType Directory -Force .cache/node | Out-Null
-          curl.exe -fL --retry 3 --retry-delay 2 --max-time 900 -o .cache/node/node.zip $url
-          if (-not (Test-Path .cache/node/node.zip)) { throw "download failed: $url" }
-          Expand-Archive .cache/node/node.zip -DestinationPath .cache/node/extract -Force
-          $inner = Get-ChildItem .cache/node/extract -Directory | Select-Object -First 1
-          Copy-Item "$($inner.FullName)\*" .cache/node -Recurse -Force
+          curl.exe -fL --retry 3 --retry-delay 2 --max-time 900 -o .cache/node/headers.tar.gz $url
+          if (-not (Test-Path .cache/node/headers.tar.gz)) { throw "download failed: $url" }
+          tar -xzf .cache/node/headers.tar.gz -C .cache/node
+          if ($LASTEXITCODE -ne 0) { throw "tar failed on .cache/node/headers.tar.gz" }
+          Copy-Item ".cache/node/node-v$version/include" .cache/node -Recurse -Force
+          Remove-Item .cache/node/headers.tar.gz -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path .cache/node/include/node/node.h)) {
+            throw "node.h missing after extracting $url"
+          }
+          $count = (Get-ChildItem .cache/node/include/node -Filter *.h | Measure-Object).Count
+          Write-Host "headers: $count .h files under .cache/node/include/node"
 
       - name: Set up MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
@@ -150,8 +164,20 @@ jobs:
 
       # 30-60 minutes on a cold cache, seconds when the cache hits.
       - name: Build the runtime DLL (jhp8ts.dll)
+        id: libnode
         shell: pwsh
-        run: ./build/windows/get-libnode.ps1 -Destination .cache/libnode -NodeVersion "${{ steps.nodever.outputs.version }}" 
+        run: ./build/windows/get-libnode.ps1 -Destination .cache/libnode -NodeVersion "${{ steps.nodever.outputs.version }}"
+
+      # Save immediately (not in a post step) so a failure further down the
+      # pipeline does not throw away 40 minutes of Node compilation.
+      - name: Save the runtime DLL (libnode)
+        if: always() && steps.libnode.outcome == 'success' && steps.libnode-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .cache/libnode/jhp8ts.dll
+            .cache/libnode/jhp8ts.lib
+          key: jhp8ts-${{ steps.nodever.outputs.version }}-win64-v1
 
       - name: Build distribution
         shell: pwsh

@@ -2,18 +2,27 @@
 
 ## 未发布
 
-Windows 构建管线的修复（第 3–4 轮 CI）：
+Windows 构建管线的修复（第 3–5 轮 CI）：
 
 - `get-libnode.ps1` 不再爬 `dumpbin /exports` 的文本。导出表改读 Node 自己生成的
   `out\Release\node.def`（`tools/gen_node_def.cc` 解析 PE 导出目录写出的
   `符号 = libnode.符号` 转发清单），去掉转发目标、换成 `LIBRARY jhp8ts.dll` 后
   用 `lib /def` 重建导入库。解析逻辑抽到 `build/windows/node-exports.ps1`，
   `dumpbin` 只作兜底，解析失败会把原始输出前 25 行打进日志。
+  实测：22.24.0 的 `libnode.dll` 有 9955 个导出（145 个 `napi_*`，
+  `node::Start` = `?Start@node@@YAHHQEAPEAD@Z`）。
+- **CI 拿不到 node 头文件**：`node-v<ver>-win-x64.zip` 里根本没有 `include\`，
+  只有 `node.exe` 等运行时文件。改为下载 `node-v<ver>-headers.tar.gz`
+  （node-gyp 在 Windows 上用的也是这个），解到 `.cache/node/include/node/`。
+  `build.ps1` 也加了同样的自动补取逻辑，缺头文件时不再直接报错。
+- `actions/cache` 换成 `restore` + 紧跟 libnode 构建的 `save`：原来的写法只在
+  job 收尾的 post 步骤保存，job 一失败缓存就没了，每轮都要重编 40 分钟 Node。
 - `build-apache-module.ps1` 编译阶段改用 `/c`，最后用 `link /DLL` 一次链接。
   原来把 `/LD` 放在单文件编译命令上，`cl` 会立刻尝试链接一个只有半个模块的 DLL，
   必然 `LNK2019`（`jhp_engine_*`、`apr_*` 全部未解析）。
-- `jhp8ts.lib` 生成后校验 `node::Start` 与 `napi_*` 是否都在导出表里，
-  把“链接阶段才炸”的问题提前到这一步报出来。
+  `mod_jhp.c` 已用 httpd 2.4.66 + APR 1.7.4 头文件实测 `-fsyntax-only` 通过（零 error）。
+- `jhp8ts.lib` 生成后校验 `node::Start`、`jhp8ts.dll` 模块名与 `napi_*` 数量，
+  把“链接阶段才炸”的问题提前报出来。
 - README 补充 `workflow_dispatch` 里 Apache zip URL 输入框的填法与原因。
 
 ## 0.1.7

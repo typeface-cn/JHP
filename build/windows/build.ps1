@@ -63,13 +63,36 @@ if ($SkipLibNode) {
 $runtimeDll = Join-Path $LibNode 'jhp8ts.dll'
 if (-not (Test-Path $runtimeDll)) { throw "jhp8ts.dll missing in $LibNode" }
 
-# Node headers: official zip (NodeDist) or a copy inside LibNode
-$nodeInclude = Join-Path $NodeDist 'include\node'
-if (-not (Test-Path (Join-Path $nodeInclude 'node.h'))) {
-    $nodeInclude = Join-Path $LibNode 'include\node'
-}
+# Node headers: the official win-x64 zip contains node.exe but no headers, so we
+# need include\node from the headers tarball (what node-gyp uses on Windows).
+$nodeDistInclude = Join-Path $NodeDist 'include\node'
+$libNodeInclude = Join-Path $LibNode 'include\node'
+$nodeInclude = $nodeDistInclude
+if (-not (Test-Path (Join-Path $nodeInclude 'node.h'))) { $nodeInclude = $libNodeInclude }
+
 if (-not (Test-Path (Join-Path $nodeInclude 'node.h')) -and -not $SkipFrontends) {
-    throw 'node.h not found. Pass -NodeDist pointing at an unpacked node win-x64 zip.'
+    $nodeVersion = & $nodeExe -p 'process.versions.node'
+    $tarball = Join-Path $NodeDist 'headers.tar.gz'
+    $headersUrl = "https://nodejs.org/dist/v$nodeVersion/node-v$nodeVersion-headers.tar.gz"
+    if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+        Write-Host "build: node.h missing, fetching $headersUrl"
+        New-Item -ItemType Directory -Force -Path $NodeDist | Out-Null
+        & curl.exe -fL --retry 3 --retry-delay 2 --max-time 900 -o $tarball $headersUrl
+        if (Test-Path $tarball) {
+            tar -xzf $tarball -C $NodeDist
+            $unpacked = Join-Path $NodeDist "node-v$nodeVersion\include"
+            if (Test-Path $unpacked) { Copy-Item $unpacked $NodeDist -Recurse -Force }
+            Remove-Item $tarball -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $nodeInclude = $nodeDistInclude
+    if (-not (Test-Path (Join-Path $nodeInclude 'node.h'))) { $nodeInclude = $libNodeInclude }
+}
+
+if (-not (Test-Path (Join-Path $nodeInclude 'node.h')) -and -not $SkipFrontends) {
+    $listing = @()
+    if (Test-Path $NodeDist) { $listing = Get-ChildItem $NodeDist | Select-Object -ExpandProperty Name }
+    throw "node.h not found under $nodeInclude. Contents of ${NodeDist}: $($listing -join ', '). Pass -NodeDist pointing at a folder that holds include\node."
 }
 
 # ------------------------------------------------------------------ 2. engine
