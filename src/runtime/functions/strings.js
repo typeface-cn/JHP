@@ -1,0 +1,565 @@
+/**
+ * PHP-style string functions.
+ */
+
+import crypto from 'node:crypto';
+import { toStr, toNum, isPhpArray, toArray, parseQuery, buildQuery } from '../values.js';
+import { vsprintf, numberFormat } from './output.js';
+
+const DEFAULT_TRIM_CHARS = ' \t\n\r\0\x0B';
+
+function trimSet(charlist) {
+  return new Set(Array.from(charlist === undefined ? DEFAULT_TRIM_CHARS : String(charlist)));
+}
+
+function trimGeneric(value, charlist, side) {
+  const chars = trimSet(charlist);
+  let str = toStr(value);
+  if (chars.size === 0) return str;
+  let start = 0;
+  let end = str.length;
+  if (side !== 'right') {
+    while (start < end && chars.has(str[start])) start++;
+  }
+  if (side !== 'left') {
+    while (end > start && chars.has(str[end - 1])) end--;
+  }
+  return str.slice(start, end);
+}
+
+export function install(rt) {
+  const def = (name, fn) => rt.define(name, fn);
+
+  // ---------------------------------------------------------------- basics
+
+  def('strlen', (value) => Array.from(toStr(value)).length);
+  def('mb_strlen', (value, encoding = null) => Array.from(toStr(value)).length);
+  def('iconv_strlen', (value) => Array.from(toStr(value)).length);
+
+  def('substr', (value, start, length) => {
+    const str = toStr(value);
+    const n = str.length;
+    let s = Math.trunc(toNum(start));
+    if (s < 0) s = Math.max(0, n + s);
+    if (s > n) return '';
+    if (length === undefined || length === null) return str.slice(s);
+    let len = Math.trunc(toNum(length));
+    if (len < 0) return str.slice(s, n + len);
+    return str.slice(s, s + len);
+  });
+
+  def('mb_substr', (value, start, length = null, encoding = null) => {
+    const chars = Array.from(toStr(value));
+    const n = chars.length;
+    let s = Math.trunc(toNum(start));
+    if (s < 0) s = Math.max(0, n + s);
+    if (s > n) return '';
+    if (length === undefined || length === null) return chars.slice(s).join('');
+    let len = Math.trunc(toNum(length));
+    if (len < 0) return chars.slice(s, n + len).join('');
+    return chars.slice(s, s + len).join('');
+  });
+
+  def('strtolower', (v) => toStr(v).toLowerCase());
+  def('strtoupper', (v) => toStr(v).toUpperCase());
+  def('mb_strtolower', (v) => toStr(v).toLowerCase());
+  def('mb_strtoupper', (v) => toStr(v).toUpperCase());
+  def('lcfirst', (v) => {
+    const s = toStr(v);
+    return s ? s[0].toLowerCase() + s.slice(1) : s;
+  });
+  def('ucfirst', (v) => {
+    const s = toStr(v);
+    return s ? s[0].toUpperCase() + s.slice(1) : s;
+  });
+  def('ucwords', (v, delimiters = ' \t\r\n\f\v') => {
+    const re = new RegExp(`(^|[${escapeRe(delimiters)}])([a-z])`, 'g');
+    return toStr(v).replace(re, (m, p, c) => p + c.toUpperCase());
+  });
+
+  def('trim', (v, chars) => trimGeneric(v, chars, 'both'));
+  def('ltrim', (v, chars) => trimGeneric(v, chars, 'left'));
+  def('rtrim', (v, chars) => trimGeneric(v, chars, 'right'));
+  def('chop', (v, chars) => trimGeneric(v, chars, 'right'));
+
+  def('strrev', (v) => Array.from(toStr(v)).reverse().join(''));
+  def('str_repeat', (v, times) => toStr(v).repeat(Math.max(0, Math.trunc(toNum(times)))));
+  def('str_pad', (v, length, padString = ' ', type = 1) => {
+    const str = toStr(v);
+    const target = Math.trunc(toNum(length));
+    const pad = toStr(padString) || ' ';
+    if (str.length >= target) return str;
+    const total = target - str.length;
+    if (type === 0) return pad.repeat(Math.ceil(total / pad.length)).slice(0, total) + str;
+    if (type === 2) {
+      const left = Math.floor(total / 2);
+      const right = total - left;
+      return (
+        pad.repeat(Math.ceil(left / pad.length)).slice(0, left) +
+        str +
+        pad.repeat(Math.ceil(right / pad.length)).slice(0, right)
+      );
+    }
+    return str + pad.repeat(Math.ceil(total / pad.length)).slice(0, total);
+  });
+
+  def('str_split', (v, length = 1) => {
+    const str = toStr(v);
+    const size = Math.max(1, Math.trunc(toNum(length)));
+    const out = [];
+    for (let i = 0; i < str.length; i += size) out.push(str.slice(i, i + size));
+    return out;
+  });
+
+  def('mb_str_split', (v, length = 1) => {
+    const chars = Array.from(toStr(v));
+    const size = Math.max(1, Math.trunc(toNum(length)));
+    const out = [];
+    for (let i = 0; i < chars.length; i += size) out.push(chars.slice(i, i + size).join(''));
+    return out;
+  });
+
+  def('chunk_split', (v, length = 76, end = '\r\n') => {
+    const str = toStr(v);
+    const size = Math.max(1, Math.trunc(toNum(length)));
+    let out = '';
+    for (let i = 0; i < str.length; i += size) out += str.slice(i, i + size) + toStr(end);
+    return out;
+  });
+
+  def('wordwrap', (v, width = 75, brk = '\n', cut = false) => {
+    const str = toStr(v);
+    const w = Math.max(1, Math.trunc(toNum(width)));
+    return str
+      .split('\n')
+      .map((line) => {
+        if (line.length <= w) return line;
+        const words = line.split(' ');
+        const out = [];
+        let current = '';
+        for (const word of words) {
+          if (current === '') current = word;
+          else if ((current + ' ' + word).length <= w) current += ' ' + word;
+          else {
+            out.push(current);
+            current = word;
+          }
+        }
+        if (current !== '') out.push(current);
+        return out.join(brk);
+      })
+      .join('\n');
+  });
+
+  // ------------------------------------------------------------- searching
+
+  def('strpos', (haystack, needle, offset = 0) => {
+    const index = toStr(haystack).indexOf(toStr(needle), Math.trunc(toNum(offset)));
+    return index === -1 ? false : index;
+  });
+  def('stripos', (haystack, needle, offset = 0) => {
+    const index = toStr(haystack).toLowerCase().indexOf(toStr(needle).toLowerCase(), Math.trunc(toNum(offset)));
+    return index === -1 ? false : index;
+  });
+  def('strrpos', (haystack, needle, offset = 0) => {
+    const index = toStr(haystack).lastIndexOf(toStr(needle), Math.trunc(toNum(offset)) || undefined);
+    return index === -1 ? false : index;
+  });
+  def('strripos', (haystack, needle, offset = 0) => {
+    const index = toStr(haystack).toLowerCase().lastIndexOf(toStr(needle).toLowerCase(), Math.trunc(toNum(offset)) || undefined);
+    return index === -1 ? false : index;
+  });
+  def('strstr', (haystack, needle, beforeNeedle = false) => {
+    const h = toStr(haystack);
+    const index = h.indexOf(toStr(needle));
+    if (index === -1) return false;
+    return beforeNeedle ? h.slice(0, index) : h.slice(index);
+  });
+  def('stristr', (haystack, needle, beforeNeedle = false) => {
+    const h = toStr(haystack);
+    const index = h.toLowerCase().indexOf(toStr(needle).toLowerCase());
+    if (index === -1) return false;
+    return beforeNeedle ? h.slice(0, index) : h.slice(index);
+  });
+  def('strrchr', (haystack, needle) => {
+    const h = toStr(haystack);
+    const index = h.lastIndexOf(toStr(needle));
+    return index === -1 ? false : h.slice(index);
+  });
+  def('str_contains', (haystack, needle) => toStr(haystack).includes(toStr(needle)));
+  def('str_starts_with', (haystack, needle) => toStr(haystack).startsWith(toStr(needle)));
+  def('str_ends_with', (haystack, needle) => toStr(haystack).endsWith(toStr(needle)));
+  def('substr_count', (haystack, needle, offset = 0, length = null) => {
+    const h = toStr(haystack);
+    const n = toStr(needle);
+    if (!n) return 0;
+    const from = Math.trunc(toNum(offset));
+    const part = length === null || length === undefined ? h.slice(from) : h.slice(from, from + Math.trunc(toNum(length)));
+    return part.split(n).length - 1;
+  });
+
+  def('strcmp', (a, b) => {
+    const x = toStr(a);
+    const y = toStr(b);
+    return x === y ? 0 : x < y ? -1 : 1;
+  });
+  def('strcasecmp', (a, b) => {
+    const x = toStr(a).toLowerCase();
+    const y = toStr(b).toLowerCase();
+    return x === y ? 0 : x < y ? -1 : 1;
+  });
+  def('strncmp', (a, b, length) => {
+    const n = Math.trunc(toNum(length));
+    const x = toStr(a).slice(0, n);
+    const y = toStr(b).slice(0, n);
+    return x === y ? 0 : x < y ? -1 : 1;
+  });
+  def('strnatcmp', (a, b) => toStr(a).localeCompare(toStr(b), undefined, { numeric: true }));
+  def('substr_compare', (haystack, needle, offset, length = null) => {
+    const h = toStr(haystack);
+    const n = toStr(needle);
+    const start = Math.trunc(toNum(offset));
+    const sub = h.slice(start, length === null ? start + n.length : start + Math.trunc(toNum(length)));
+    return sub === n ? 0 : sub < n ? -1 : 1;
+  });
+
+  // ----------------------------------------------------------- replacement
+
+  def('str_replace', (search, replace, subject, count) => {
+    const searches = isPhpArray(search) ? toArray(search) : [search];
+    const replaces = isPhpArray(replace) ? toArray(replace) : [replace];
+    let total = 0;
+    const apply = (input) => {
+      let out = toStr(input);
+      searches.forEach((needle, i) => {
+        const from = toStr(needle);
+        if (from === '') return;
+        const to = toStr(replaces[i] !== undefined ? replaces[i] : replaces[0]);
+        const pieces = out.split(from);
+        total += pieces.length - 1;
+        out = pieces.join(to);
+      });
+      return out;
+    };
+    const walk = (value) => {
+      if (isPhpArray(value)) {
+        const out = Array.isArray(value) ? [] : Object.create(null);
+        for (const [k, v] of Object.entries(value)) out[k] = walk(v);
+        return out;
+      }
+      return apply(value);
+    };
+    const result = walk(subject);
+    if (count && typeof count === 'object') count.value = total;
+    return result;
+  });
+
+  def('str_ireplace', (search, replace, subject, count) => {
+    const searches = (isPhpArray(search) ? toArray(search) : [search]).map((s) => new RegExp(escapeRe(toStr(s)), 'gi'));
+    const replaces = isPhpArray(replace) ? toArray(replace) : [replace];
+    let total = 0;
+    let out = toStr(subject);
+    searches.forEach((re, i) => {
+      const to = toStr(replaces[i] !== undefined ? replaces[i] : replaces[0]);
+      out = out.replace(re, () => {
+        total++;
+        return to;
+      });
+    });
+    if (count && typeof count === 'object') count.value = total;
+    return out;
+  });
+
+  def('strtr', (subject, from, to) => {
+    let out = toStr(subject);
+    if (typeof from === 'object' && from !== null) {
+      for (const [k, v] of Object.entries(from)) out = out.split(k).join(toStr(v));
+      return out;
+    }
+    const f = toStr(from);
+    const t = toStr(to);
+    const map = new Map();
+    Array.from(f).forEach((ch, i) => map.set(ch, Array.from(t)[i] ?? ch));
+    return Array.from(out).map((ch) => (map.has(ch) ? map.get(ch) : ch)).join('');
+  });
+
+  def('substr_replace', (subject, replace, start, length = null) => {
+    const str = toStr(subject);
+    let s = Math.trunc(toNum(start));
+    if (s < 0) s = Math.max(0, str.length + s);
+    const len = length === null || length === undefined ? str.length - s : Math.trunc(toNum(length));
+    return str.slice(0, s) + toStr(replace) + str.slice(s + Math.max(0, len));
+  });
+
+  def('addslashes', (v) =>
+    toStr(v).replace(/[\\'"\0]/g, (c) => ({ '\\': '\\\\', "'": "\\'", '"': '\\"', '\0': '\\0' })[c]),
+  );
+  def('stripslashes', (v) => toStr(v).replace(/\\(.)/g, '$1'));
+  def('quotemeta', (v) => toStr(v).replace(/[.\\+*?[^\]$(){}=!<>|:#-]/g, '\\$&'));
+  def('escapeshellarg', (v) => `'${toStr(v).replace(/'/g, "'\\''")}'`);
+  def('escapeshellcmd', (v) => toStr(v).replace(/[#&;`|*?~<>^()[\]{}$\\\x0A\xFF]/g, '\\$&'));
+
+  // ---------------------------------------------------------------- arrays
+
+  def('explode', (delimiter, value, limit = null) => {
+    const d = toStr(delimiter);
+    const str = toStr(value);
+    if (d === '') return [str];
+    let parts = str.split(d);
+    if (limit === null || limit === undefined) return parts;
+    const n = Math.trunc(toNum(limit));
+    if (n > 0) parts = parts.slice(0, n - 1).concat(parts.slice(n - 1).join(d));
+    else if (n < 0) parts = parts.slice(0, n);
+    return parts;
+  });
+
+  def('implode', (glue, pieces = undefined) => {
+    if (pieces === undefined) {
+      pieces = glue;
+      glue = '';
+    }
+    if (!isPhpArray(pieces)) return '';
+    return toArray(pieces).map((v) => toStr(v)).join(toStr(glue));
+  });
+  def('join', (glue, pieces = undefined) => rt.functions.get('implode')(glue, pieces));
+
+  // --------------------------------------------------------------- escaping
+
+  def('htmlspecialchars', (value, flags = 3, encoding = null, doubleEncode = true) => {
+    let out = toStr(value);
+    if (doubleEncode) out = out.replace(/&/g, '&amp;');
+    out = out.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (flags & 2) out = out.replace(/"/g, '&quot;');
+    if (flags & 1) out = out.replace(/'/g, '&#039;');
+    return out;
+  });
+
+  def('htmlentities', (value, flags = 3) => rt.functions.get('htmlspecialchars')(value, flags));
+
+  def('htmlspecialchars_decode', (value, flags = 3) => {
+    let out = toStr(value).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    if (flags & 2) out = out.replace(/&quot;/g, '"');
+    if (flags & 1) out = out.replace(/&#0?39;/g, "'");
+    return out;
+  });
+
+  def('html_entity_decode', (value) => decodeEntities(toStr(value)));
+  def('strip_tags', (value, allowed = '') => {
+    const allow = new Set(
+      String(allowed || '')
+        .match(/<[a-z][a-z0-9]*>/gi)
+        ?.map((t) => t.slice(1, -1).toLowerCase()) || [],
+    );
+    return toStr(value).replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, (m, tag) =>
+      allow.has(tag.toLowerCase()) ? m : '',
+    );
+  });
+
+  def('nl2br', (value, useXhtml = true) =>
+    toStr(value).replace(/\r\n|\n\r|\n|\r/g, (m) => (useXhtml ? '<br />' : '<br>') + m),
+  );
+
+  def('word_filter', (value) => toStr(value));
+
+  // ------------------------------------------------------------------ url
+
+  def('urlencode', (value) =>
+    encodeURIComponent(toStr(value))
+      .replace(/!/g, '%21')
+      .replace(/'/g, '%27')
+      .replace(/\(/g, '%28')
+      .replace(/\)/g, '%29')
+      .replace(/\*/g, '%2A')
+      .replace(/%20/g, '+'),
+  );
+
+  def('urldecode', (value) => {
+    try {
+      return decodeURIComponent(toStr(value).replace(/\+/g, ' '));
+    } catch {
+      return toStr(value);
+    }
+  });
+
+  def('rawurlencode', (value) =>
+    encodeURIComponent(toStr(value))
+      .replace(/!/g, '%21')
+      .replace(/'/g, '%27')
+      .replace(/\(/g, '%28')
+      .replace(/\)/g, '%29')
+      .replace(/\*/g, '%2A'),
+  );
+
+  def('rawurldecode', (value) => {
+    try {
+      return decodeURIComponent(toStr(value));
+    } catch {
+      return toStr(value);
+    }
+  });
+
+  def('http_build_query', (value, prefix = '') => buildQuery(value, prefix));
+  def('parse_str', (query, target) => {
+    const parsed = parseQuery(toStr(query));
+    if (target && typeof target === 'object') {
+      for (const [k, v] of Object.entries(parsed)) target[k] = v;
+      return undefined;
+    }
+    return parsed;
+  });
+
+  def('parse_url', (value) => parseUrl(toStr(value)));
+
+  // --------------------------------------------------------------- base64
+
+  def('base64_encode', (value) => Buffer.from(toStr(value), 'utf8').toString('base64'));
+  def('base64_decode', (value, strict = false) => {
+    try {
+      return Buffer.from(toStr(value), 'base64').toString('utf8');
+    } catch {
+      if (strict) return false;
+      return '';
+    }
+  });
+  def('bin2hex', (value) => Buffer.from(toStr(value), 'utf8').toString('hex'));
+  def('hex2bin', (value) => {
+    try {
+      return Buffer.from(toStr(value), 'hex').toString('utf8');
+    } catch {
+      return false;
+    }
+  });
+  def('md5', (value, rawOutput = false) => hashString('md5', value, rawOutput));
+  def('sha1', (value, rawOutput = false) => hashString('sha1', value, rawOutput));
+  def('crc32', (value) => {
+    let crc = 0xffffffff;
+    for (const byte of Buffer.from(toStr(value), 'utf8')) {
+      crc ^= byte;
+      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  });
+
+  // ------------------------------------------------------------- formatting
+
+  def('sprintf', (format, ...args) => vsprintf(format, args));
+  def('printf', (format, ...args) => {
+    const out = vsprintf(format, args);
+    rt.write(out);
+    return out.length;
+  });
+  def('vprintf', (format, args) => rt.functions.get('printf')(format, ...toArray(args)));
+  def('number_format', (value, decimals = 0, decPoint = '.', thousandsSep = ',') =>
+    numberFormat(value, decimals, decPoint, thousandsSep),
+  );
+
+  def('levenshtein', (a, b) => levenshtein(toStr(a), toStr(b)));
+  def('similar_text', (a, b, percent) => {
+    const result = similarText(toStr(a), toStr(b));
+    if (percent && typeof percent === 'object') percent.value = result.percent;
+    return result.count;
+  });
+
+  // --------------------------------------------------------------- helpers
+
+  function hashString(algorithm, value, rawOutput) {
+    const digest = crypto.createHash(algorithm).update(toStr(value), 'utf8').digest();
+    return rawOutput ? digest.toString('latin1') : digest.toString('hex');
+  }
+}
+
+function escapeRe(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function decodeEntities(text) {
+  const named = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: '\u00a0',
+    copy: '\u00a9',
+    reg: '\u00ae',
+    hellip: '\u2026',
+    mdash: '\u2014',
+    ndash: '\u2013',
+  };
+  return text.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, entity) => {
+    if (entity[0] === '#') {
+      const code = entity[1] === 'x' || entity[1] === 'X'
+        ? parseInt(entity.slice(2), 16)
+        : parseInt(entity.slice(1), 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+    }
+    const lower = entity.toLowerCase();
+    return named[lower] !== undefined ? named[lower] : match;
+  });
+}
+
+function parseUrl(url) {
+  if (!url) return false;
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : 'http://jhp.local' + (url.startsWith('/') ? '' : '/') + url;
+    const parsed = new URL(withScheme);
+    const out = {};
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) out.scheme = parsed.protocol.replace(':', '');
+    else out.path = url.split('?')[0] || '/';
+    if (parsed.hostname) out.host = parsed.hostname;
+    if (parsed.port) out.port = Number(parsed.port);
+    if (parsed.pathname && out.path === undefined) out.path = parsed.pathname;
+    if (parsed.search) out.query = parsed.search.slice(1);
+    if (parsed.hash) out.fragment = parsed.hash.slice(1);
+    if (parsed.username) out.user = decodeURIComponent(parsed.username);
+    if (parsed.password) out.pass = decodeURIComponent(parsed.password);
+    return out;
+  } catch {
+    return false;
+  }
+}
+
+function levenshtein(a, b) {
+  const matrix = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) matrix[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      matrix[i][j] = Math.min(
+        matrix[i - 1][j] + 1,
+        matrix[i][j - 1] + 1,
+        matrix[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+  }
+  return matrix[a.length][b.length];
+}
+
+function similarText(first, second) {
+  const count = (() => {
+    if (!first.length || !second.length) return 0;
+    let max = 0;
+    let posFirst = 0;
+    let posSecond = 0;
+    for (let i = 0; i < first.length; i++) {
+      for (let j = 0; j < second.length; j++) {
+        let k = 0;
+        while (first[i + k] && first[i + k] === second[j + k]) k++;
+        if (k > max) {
+          max = k;
+          posFirst = i;
+          posSecond = j;
+        }
+      }
+    }
+    return { max, posFirst, posSecond };
+  })();
+
+  if (!count.max) return { count: 0, percent: 0 };
+  const prefix = similarText(first.slice(0, count.posFirst), second.slice(0, count.posSecond));
+  const suffix = similarText(
+    first.slice(count.posFirst + count.max),
+    second.slice(count.posSecond + count.max),
+  );
+  const total = prefix.count + count.max + suffix.count;
+  return { count: total, percent: (total * 2 * 100) / (first.length + second.length) };
+}

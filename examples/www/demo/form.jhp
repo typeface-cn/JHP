@@ -1,0 +1,23 @@
+<?js
+  $name = $_POST.name || $_GET.name || "";
+js?>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>表单示例</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+  <h1>表单 / 请求示例</h1>
+  <p>请求方法：<code><?js= $_SERVER.REQUEST_METHOD js?></code> · 查询串：<code><?js= $_SERVER.QUERY_STRING js?></code></p>
+
+  <?js if ($_SERVER.REQUEST_METHOD === "POST") { js?>
+    <p>收到 POST：<strong><?js= htmlspecialchars($name || "(空)") js?></strong></p>
+    <pre><?js= htmlspecialchars(print_r($_POST, true)) js?></pre>
+  <?js } js?>
+
+  <form method="post">
+    <input name="name" placeholder="你的名字" value="<?js= htmlspecialchars($name) js?>">
+    <button>提交</button>
+  </form>
+
+  <p><a href="/">返回首页</a></p>
+</body>
+</html>

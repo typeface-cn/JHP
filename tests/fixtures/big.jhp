@@ -1,0 +1,8 @@
+<?js
+  $size = parseInt($_GET.size || "100000", 10);
+  $chunk = str_repeat("0123456789abcdef", 64); // 1 KiB
+  for ($i = 0; $i < $size / 1024; $i++) {
+    echo $chunk;
+  }
+  echo "\nPOST-BYTES=" + strlen(file_get_contents("php://input")) + "\n";
+js?>

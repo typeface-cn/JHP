@@ -1,0 +1,347 @@
+/**
+ * Filesystem functions and the small set of `php://` stream wrappers that make
+ * sense for a Node hosted runtime.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+import { toStr, toNum, toArray, isPhpArray } from '../values.js';
+
+export function install(rt) {
+  const def = (name, fn) => rt.define(name, fn);
+
+  // ------------------------------------------------------------ reading
+
+  def('file_get_contents', (filename, useIncludePath = false, context = null, offset = 0, maxLength = null) => {
+    const target = toStr(filename);
+    const streamed = readStream(target, rt, { offset, maxLength });
+    if (streamed !== undefined) return streamed;
+
+    const resolved = useIncludePath ? rt.resolvePath(target) || target : target;
+    try {
+      const data = fs.readFileSync(resolved);
+      const start = Math.trunc(toNum(offset));
+      const slice = maxLength === null || maxLength === undefined ? data.subarray(start) : data.subarray(start, start + Math.trunc(toNum(maxLength)));
+      return slice.toString('utf8');
+    } catch (error) {
+      rt.warning(`file_get_contents(${target}): Failed to open stream: ${error.code || error.message}`);
+      return false;
+    }
+  });
+
+  def('file', (filename, flags = 0) => {
+    const content = rt.functions.get('file_get_contents')(filename);
+    if (content === false) return false;
+    const lines = String(content).split(/(?<=\n)/);
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    if (flags & 2) return lines.map((l) => l.replace(/\r?\n$/, ''));
+    return lines;
+  });
+
+  def('readfile', (filename, useIncludePath = false) => {
+    const content = rt.functions.get('file_get_contents')(filename, useIncludePath);
+    if (content === false) return false;
+    rt.write(content);
+    return Buffer.byteLength(content);
+  });
+
+  def('file_put_contents', (filename, data, flags = 0) => {
+    const target = toStr(filename);
+    if (target === 'php://stdout') {
+      rt.write(toStr(data));
+      return 0;
+    }
+    if (target === 'php://stderr') {
+      process.stderr.write(toStr(data));
+      return 0;
+    }
+
+    let content;
+    if (Buffer.isBuffer(data)) content = data;
+    else if (isPhpArray(data)) content = toArray(data).map((v) => toStr(v)).join('');
+    else content = toStr(data);
+
+    const append = Boolean(Number(flags) & 8); // FILE_APPEND
+    try {
+      if (append) fs.appendFileSync(target, content);
+      else fs.writeFileSync(target, content);
+      return Buffer.byteLength(content);
+    } catch (error) {
+      rt.warning(`file_put_contents(${target}): Failed to open stream: ${error.code || error.message}`);
+      return false;
+    }
+  });
+
+  // ----------------------------------------------------------- metadata
+
+  const statPredicate = (name, test) =>
+    def(name, (filename) => {
+      try {
+        return test(fs.statSync(toStr(filename)));
+      } catch {
+        return false;
+      }
+    });
+
+  statPredicate('file_exists', () => true);
+  statPredicate('is_file', (s) => s.isFile());
+  statPredicate('is_dir', (s) => s.isDirectory());
+  statPredicate('is_link', (s) => s.isSymbolicLink());
+
+  def('is_readable', (filename) => {
+    try {
+      fs.accessSync(toStr(filename), fs.constants.R_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  def('is_writable', (filename) => {
+    try {
+      fs.accessSync(toStr(filename), fs.constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  def('filesize', (filename) => {
+    try {
+      return fs.statSync(toStr(filename)).size;
+    } catch {
+      rt.warning(`filesize(): stat failed for ${filename}`);
+      return false;
+    }
+  });
+
+  def('filemtime', (filename) => {
+    try {
+      return Math.floor(fs.statSync(toStr(filename)).mtimeMs / 1000);
+    } catch {
+      return false;
+    }
+  });
+
+  def('fileatime', (filename) => {
+    try {
+      return Math.floor(fs.statSync(toStr(filename)).atimeMs / 1000);
+    } catch {
+      return false;
+    }
+  });
+
+  def('filectime', (filename) => {
+    try {
+      return Math.floor(fs.statSync(toStr(filename)).ctimeMs / 1000);
+    } catch {
+      return false;
+    }
+  });
+
+  def('fileperms', (filename) => {
+    try {
+      return fs.statSync(toStr(filename)).mode;
+    } catch {
+      return false;
+    }
+  });
+
+  def('is_uploaded_file', (filename) => Object.values(rt.$_FILES).some((entry) =>
+    Array.isArray(entry) ? entry.some((e) => e.tmp_name === toStr(filename)) : entry.tmp_name === toStr(filename),
+  ));
+
+  def('move_uploaded_file', (filename, destination) => {
+    try {
+      fs.renameSync(toStr(filename), toStr(destination));
+      return true;
+    } catch (error) {
+      try {
+        fs.copyFileSync(toStr(filename), toStr(destination));
+        fs.unlinkSync(toStr(filename));
+        return true;
+      } catch {
+        rt.warning(`move_uploaded_file(): Unable to move '${filename}' to '${destination}'`);
+        return false;
+      }
+    }
+  });
+
+  // ---------------------------------------------------------- modifying
+
+  def('unlink', (filename) => {
+    try {
+      fs.unlinkSync(toStr(filename));
+      return true;
+    } catch (error) {
+      rt.warning(`unlink(${filename}): ${error.code || error.message}`);
+      return false;
+    }
+  });
+
+  def('mkdir', (directory, mode = 0o777, recursive = false) => {
+    try {
+      fs.mkdirSync(toStr(directory), { mode: Number(mode) || 0o777, recursive: Boolean(recursive) });
+      return true;
+    } catch (error) {
+      if (error.code === 'EEXIST' && recursive) return true;
+      rt.warning(`mkdir(): ${error.code || error.message}`);
+      return false;
+    }
+  });
+
+  def('rmdir', (directory) => {
+    try {
+      fs.rmdirSync(toStr(directory));
+      return true;
+    } catch (error) {
+      rt.warning(`rmdir(${directory}): ${error.code || error.message}`);
+      return false;
+    }
+  });
+
+  def('rename', (from, to) => {
+    try {
+      fs.renameSync(toStr(from), toStr(to));
+      return true;
+    } catch (error) {
+      rt.warning(`rename(): ${error.code || error.message}`);
+      return false;
+    }
+  });
+
+  def('copy', (from, to) => {
+    try {
+      fs.copyFileSync(toStr(from), toStr(to));
+      return true;
+    } catch (error) {
+      rt.warning(`copy(): ${error.code || error.message}`);
+      return false;
+    }
+  });
+
+  def('chmod', (filename, mode) => {
+    try {
+      fs.chmodSync(toStr(filename), Number(mode));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  def('touch', (filename, mtime = null) => {
+    const time = mtime === null ? new Date() : new Date(toNum(mtime) * 1000);
+    try {
+      if (fs.existsSync(toStr(filename))) fs.utimesSync(toStr(filename), time, time);
+      else fs.writeFileSync(toStr(filename), '');
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  // ------------------------------------------------------------- listing
+
+  def('scandir', (directory, sortingOrder = 0) => {
+    try {
+      let entries = fs.readdirSync(toStr(directory));
+      if (sortingOrder === 0) entries = entries.sort();
+      else if (sortingOrder === 1) entries = entries.sort().reverse();
+      return ['.', '..', ...entries];
+    } catch (error) {
+      rt.warning(`scandir(): ${error.code || error.message}`);
+      return false;
+    }
+  });
+
+  def('glob', (pattern, flags = 0) => {
+    try {
+      const matches = fs.globSync(toStr(pattern)).sort();
+      return matches;
+    } catch {
+      return [];
+    }
+  });
+
+  def('basename', (filename, suffix = '') => {
+    const base = path.basename(toStr(filename));
+    const suffixText = toStr(suffix);
+    return suffixText && base.endsWith(suffixText) ? base.slice(0, -suffixText.length) : base;
+  });
+
+  def('dirname', (filename, levels = 1) => {
+    let result = toStr(filename);
+    const times = Math.max(1, Math.trunc(toNum(levels)));
+    for (let i = 0; i < times; i++) result = path.dirname(result);
+    return result;
+  });
+
+  def('pathinfo', (filename, option = null) => {
+    const target = toStr(filename);
+    const info = {
+      dirname: path.dirname(target),
+      basename: path.basename(target),
+      extension: path.extname(target).replace(/^\./, ''),
+      filename: path.basename(target, path.extname(target)),
+    };
+    return info;
+  });
+
+  def('realpath', (filename) => {
+    try {
+      return fs.realpathSync(toStr(filename));
+    } catch {
+      return false;
+    }
+  });
+
+  def('tempnam', (directory, prefix) => {
+    const file = path.join(toStr(directory) || os.tmpdir(), `${toStr(prefix)}${crypto.randomBytes(6).toString('hex')}`);
+    try {
+      fs.writeFileSync(file, '', { flag: 'wx' });
+      return file;
+    } catch {
+      return false;
+    }
+  });
+
+  def('sys_get_temp_dir', () => os.tmpdir());
+
+  def('getcwd', () => process.cwd());
+  def('chdir', (directory) => {
+    try {
+      process.chdir(toStr(directory));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Handles `php://` pseudo streams; returns undefined when the path is a real file. */
+function readStream(target, rt, { offset = 0, maxLength = null } = {}) {
+  const name = target.toLowerCase();
+  const slice = (buffer) => {
+    const start = Math.trunc(toNum(offset));
+    const end = maxLength === null || maxLength === undefined ? undefined : start + Math.trunc(toNum(maxLength));
+    return buffer.subarray(start, end).toString('utf8');
+  };
+
+  if (name === 'php://input') {
+    return slice(rt.stdin || Buffer.alloc(0));
+  }
+  if (name === 'php://stdin') {
+    try {
+      return slice(fs.readFileSync(0));
+    } catch {
+      return '';
+    }
+  }
+  if (name === 'php://memory' || name === 'php://temp') {
+    return '';
+  }
+  return undefined;
+}

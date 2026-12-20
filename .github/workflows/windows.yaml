@@ -1,0 +1,194 @@
+name: Windows Build
+
+# Produces the Windows distribution of JHP in the PHP layout:
+#
+#   jhp.exe  jhp-win.exe  jhp-cgi.exe  jhpdbg.exe  jhp-fpm.exe   (thin front-ends)
+#   jhp8ts.dll          the shared runtime (V8 + Node + N-API) — "php7.dll"
+#   jhp-runtime.cjs     the JHP engine bundle
+#   jhp8apache2_4.dll   Apache httpd 2.4 module — "php8apache2_4.dll"
+#   ext/apcu/jhp_apcu.dll   native extension — "php_apcu.dll"
+#
+# The runtime DLL is built once from Node sources (`vcbuild.bat dll`) and cached,
+# so routine builds only recompile the engine bundle plus a few small binaries.
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      apache_url:
+        description: Override the Apache Lounge httpd win64 zip URL
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '22'
+  APACHE_URL: ${{ github.event.inputs.apache_url }}
+
+jobs:
+  # Cheap gate: sources, engine bundle and the native extension must be healthy
+  # on Linux before 30-60 minutes of Windows build time are spent.
+  test:
+    name: Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Node version
+        run: node --version
+
+      - name: Install bundling tools
+        run: npm install --no-save --no-audit --no-fund esbuild postject
+
+      - name: Build native extension (apcu)
+        run: bash ext/apcu/build.sh
+
+      - name: Unit tests
+        run: node tests/run.mjs
+
+      - name: Bundle the engine
+        run: node build/bundle.mjs
+
+      - name: Run every SAPI from the bundle
+        run: |
+          node dist/jhp-runtime.cjs -v
+          test "$(node dist/jhp-runtime.cjs -r 'echo 6*7;')" = "42"
+          JHP_SAPI=fpm node dist/jhp-runtime.cjs -v
+          node dist/jhp-runtime.cjs -m | grep -q apcu
+          REQUEST_METHOD=GET \
+          SCRIPT_FILENAME="$PWD/examples/www/demo/json.jhp" \
+          SCRIPT_NAME=/demo/json.jhp \
+          JHP_SAPI=cgi node dist/jhp-runtime.cjs | grep -q 'Status: 200'
+
+  windows:
+    name: Build (Windows x64)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          architecture: x64
+
+      - name: Resolve the exact Node version
+        id: nodever
+        shell: pwsh
+        run: |
+          $version = node -p "process.versions.node"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "node $version"
+
+      # The cache holds the 70 MB runtime built from sources; a cold run pays
+      # 30-60 minutes of V8/Node compilation, a warm run pays nothing.
+      - name: Cache the runtime DLL (libnode)
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/libnode/jhp8ts.dll
+            .cache/libnode/jhp8ts.lib
+          key: jhp8ts-${{ steps.nodever.outputs.version }}-win64-v1
+
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          node --version
+          npm --version
+          python --version
+          $env:PROCESSOR_ARCHITECTURE
+
+      # Node's OpenSSL assembly needs NASM; the runner image normally has it.
+      - name: Ensure NASM
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            Write-Host 'nasm missing, installing via chocolatey'
+            choco install nasm -y --no-progress
+            "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+          Get-Command nasm -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+
+      - name: Install bundling tools
+        shell: pwsh
+        run: npm install --no-save --no-audit --no-fund esbuild postject
+
+      - name: Download Apache httpd (headers + import libraries)
+        shell: pwsh
+        run: ./build/windows/get-apache.ps1 -Destination .cache/apache -Url "$env:APACHE_URL"
+
+      - name: Download Node headers
+        shell: pwsh
+        run: |
+          $version = node -p "process.versions.node"
+          $url = "https://nodejs.org/dist/v$version/node-v$version-win-x64.zip"
+          Write-Host "downloading $url"
+          New-Item -ItemType Directory -Force .cache/node | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile .cache/node/node.zip -UseBasicParsing
+          Expand-Archive .cache/node/node.zip -DestinationPath .cache/node/extract -Force
+          $inner = Get-ChildItem .cache/node/extract -Directory | Select-Object -First 1
+          Copy-Item "$($inner.FullName)\*" .cache/node -Recurse -Force
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # 30-60 minutes on a cold cache, seconds when the cache hits.
+      - name: Build the runtime DLL (jhp8ts.dll)
+        shell: pwsh
+        run: ./build/windows/get-libnode.ps1 -Destination .cache/libnode -NodeVersion "${{ steps.nodever.outputs.version }}" 
+
+      - name: Build distribution
+        shell: pwsh
+        run: |
+          ./build/windows/build.ps1 `
+            -ApacheRoot .cache/apache/Apache24 `
+            -NodeDist .cache/node `
+            -LibNode .cache/libnode `
+            -SkipLibNode `
+            -Zip
+
+      - name: Inspect artifacts
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/win64 -File | Select-Object Name, Length | Format-Table -AutoSize
+          Get-ChildItem dist/win64/ext -Recurse -Include *.dll | Select-Object FullName, Length
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: jhp-win64
+          path: dist/jhp-*-win64.zip
+          if-no-files-found: error
+
+      - name: Upload loose binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: jhp-win64-binaries
+          path: |
+            dist/win64/jhp.exe
+            dist/win64/jhp-cgi.exe
+            dist/win64/jhpdbg.exe
+            dist/win64/jhp-win.exe
+            dist/win64/jhp-fpm.exe
+            dist/win64/jhp8ts.dll
+            dist/win64/jhp8apache2_4.dll
+            dist/win64/ext/apcu/jhp_apcu.dll
+          if-no-files-found: warn
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/jhp-*-win64.zip
+          fail_on_unmatched_files: true

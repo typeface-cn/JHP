@@ -1,0 +1,3 @@
+  <footer style="margin-top:40px;color:#888;font-size:12px">
+    Powered by <?js= sprintf("JHP %s on Node %s", JHP_VERSION, process.version) js?>
+  </footer>

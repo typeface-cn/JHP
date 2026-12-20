@@ -1,0 +1,30 @@
+<?js
+  $title = "JHP 示例站点";
+  $features = [
+    "PHP 风格的 <?js … js?> 模板语法",
+    "Apache 模块 / JHP-FPM / 内置服务器 / CLI 多 SAPI",
+    "ext/ 共享插件与原生 N-API 扩展",
+  ];
+js?>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title><?js= htmlspecialchars($title) js?></title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <h1><?js= $title js?></h1>
+  <p>当前时间：<?js= date("Y-m-d H:i:s") js?>，SAPI：<code><?js= $_SERVER.JHP_SAPI js?></code></p>
+
+  <ul>
+  <?js for (const $feature of $features) { js?>
+    <li><?js= htmlspecialchars($feature) js?></li>
+  <?js } js?>
+  </ul>
+
+  <p><a href="/demo/form.jhp">表单与上传示例</a> · <a href="/demo/json.jhp">JSON 示例</a></p>
+
+  <?js include("partials/footer.jhp"); js?>
+</body>
+</html>

@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+/**
+ * jhp — command line runner for JHP templates.
+ */
+
+import { runCli } from '../src/sapi/cli.js';
+
+const exitCode = await runCli(process.argv.slice(2));
+if (Number.isInteger(exitCode) && exitCode !== 0) {
+  process.exitCode = exitCode;
+}

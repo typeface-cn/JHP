@@ -1,0 +1,8 @@
+{
+  "name": "crypto",
+  "version": "0.1.0",
+  "type": "js",
+  "entry": "index.js",
+  "description": "Symmetric encryption, PBKDF2, HKDF and signing helpers",
+  "auto": true
+}

@@ -1,0 +1,23 @@
+node_modules/
+*.log
+.DS_Store
+
+# mod_jhp build intermediates (mod_jhp.so is kept so it works out of the box)
+sapi/apache/.libs/
+sapi/apache/*.o
+sapi/apache/*.lo
+sapi/apache/*.la
+sapi/apache/*.slo
+sapi/apache/*.swo
+sapi/apache/.deps/
+
+# native extension build output (rebuilt per platform by build-windows / build.sh)
+ext/*/*.node
+ext/*/*.dll
+ext/*/*.o
+ext/*/build/
+
+# build output (engine bundle, staged distribution, downloaded toolchains)
+dist/
+.cache/
+node_modules/

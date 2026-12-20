@@ -1,0 +1,8 @@
+{
+  "name": "apcu",
+  "version": "0.1.0",
+  "type": "native",
+  "entry": "jhp_apcu.node",
+  "description": "Userland cache (APCu compatible calls), per-process and shared by every request",
+  "auto": true
+}

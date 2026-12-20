@@ -1,0 +1,8 @@
+{
+  "name": "curl",
+  "version": "0.1.0",
+  "type": "js",
+  "entry": "index.js",
+  "description": "HTTP client helpers implemented on top of fetch (async)",
+  "auto": true
+}

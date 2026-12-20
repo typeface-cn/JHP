@@ -1,0 +1,105 @@
+# Builds `jhp8ts.dll` — the shared JHP runtime, JHP's `php7.dll`.
+#
+#   pwsh build/windows/get-libnode.ps1 -Destination .cache/libnode
+#
+# It compiles Node.js as a shared library (`vcbuild.bat dll`), renames the
+# result to jhp8ts.dll and regenerates an import library that points at the new
+# name, so every front-end links `jhp8ts.lib`:
+#
+#   .cache/libnode/jhp8ts.dll     70 MB runtime (V8 + Node + N-API)
+#   .cache/libnode/jhp8ts.lib     import library for the front-ends
+#
+# Requires an MSVC x64 environment, Python 3 and NASM (both on GitHub runners).
+
+[CmdletBinding()]
+param(
+    [string]$Destination,
+    [string]$NodeVersion = '',
+    [switch]$Force
+)
+
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not $Destination) { $Destination = Join-Path $root '.cache\libnode' }
+$Destination = [System.IO.Path]::GetFullPath($Destination)
+
+$runtimeDll = Join-Path $Destination 'jhp8ts.dll'
+$importLib = Join-Path $Destination 'jhp8ts.lib'
+
+if ((Test-Path $runtimeDll) -and (Test-Path $importLib) -and -not $Force) {
+    Write-Host "libnode: reusing $runtimeDll"
+    return
+}
+
+if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+    throw 'cl.exe not found. Open a Developer PowerShell for VS or run ilammy/msvc-dev-cmd first.'
+}
+
+if (-not $NodeVersion) {
+    $NodeVersion = (& node -p 'process.versions.node').Trim()
+}
+
+$sourceDir = Join-Path $Destination "node-v$NodeVersion"
+$builtDll = Join-Path $sourceDir 'out\Release\libnode.dll'
+
+if (-not (Test-Path $builtDll) -or $Force) {
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+
+    if (-not (Test-Path $sourceDir)) {
+        $url = "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion.tar.gz"
+        $tarball = Join-Path $Destination "node-v$NodeVersion.tar.gz"
+        Write-Host "libnode: downloading $url (Node sources, ~90 MB)"
+        Invoke-WebRequest -Uri $url -OutFile $tarball -UseBasicParsing -TimeoutSec 1800
+        Write-Host 'libnode: extracting'
+        tar -xzf $tarball -C $Destination
+        if ($LASTEXITCODE -ne 0) { throw 'tar extraction failed' }
+        Remove-Item $tarball -Force
+    }
+
+    Push-Location $sourceDir
+    try {
+        Write-Host 'libnode: vcbuild.bat release dll x64 (this takes 30-60 minutes)'
+        & .\vcbuild.bat release dll x64
+        if ($LASTEXITCODE -ne 0) { throw "vcbuild.bat failed with exit code $LASTEXITCODE" }
+    } finally {
+        Pop-Location
+    }
+}
+
+if (-not (Test-Path $builtDll)) {
+    throw "libnode.dll was not produced at $builtDll"
+}
+
+# ---------------------------------------------------------------- rename + lib
+Copy-Item -Path $builtDll -Destination $runtimeDll -Force
+
+# The stock import library records the name `libnode.dll`; regenerate it so the
+# front-ends import from `jhp8ts.dll`.
+$defFile = Join-Path $Destination 'jhp8ts.def'
+$lines = & dumpbin /nologo /exports $runtimeDll
+$names = New-Object System.Collections.Generic.List[string]
+foreach ($line in $lines) {
+    $match = [regex]::Match($line, '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$')
+    if ($match.Success) {
+        $name = $match.Groups[1].Value
+        if ($name -notmatch '^\[NONAME\]$' -and $name -ne 'name') { $names.Add($name) }
+    }
+}
+
+if ($names.Count -lt 100) {
+    throw "only $($names.Count) exports found in libnode.dll — dumpbin parsing failed"
+}
+
+$builder = New-Object System.Text.StringBuilder
+[void]$builder.AppendLine('LIBRARY jhp8ts.dll')
+[void]$builder.AppendLine('EXPORTS')
+foreach ($name in $names) { [void]$builder.AppendLine("    $name") }
+Set-Content -Path $defFile -Value $builder.ToString() -Encoding ASCII
+
+& lib /nologo "/def:$defFile" /machine:x64 "/out:$importLib"
+if ($LASTEXITCODE -ne 0) { throw "lib.exe failed to build $importLib" }
+
+$size = [math]::Round((Get-Item $runtimeDll).Length / 1MB, 1)
+Write-Host "libnode: $runtimeDll ($size MiB, $($names.Count) exports)"
+Write-Host "libnode: $importLib"

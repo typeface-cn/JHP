@@ -1,0 +1,8 @@
+{
+  "name": "str",
+  "version": "0.1.0",
+  "type": "js",
+  "entry": "index.js",
+  "description": "Multibyte-safe string helpers (the mbstring equivalent)",
+  "auto": true
+}

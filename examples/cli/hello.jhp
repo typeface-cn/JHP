@@ -1,0 +1,23 @@
+#!/usr/bin/env jhp
+<?js
+  // CLI script: `jhp examples/cli/hello.jhp Ada --verbose`
+  //
+  // $argv holds the script name first, then every argument, exactly like PHP's
+  // $argv. Anything you echo is written to stdout.
+  $args = typeof $argv !== "undefined" ? $argv : [];
+  $name = $args[1] || "world";
+  $verbose = $args.includes("--verbose");
+
+  echo "Hello, ", $name, "!", PHP_EOL;
+
+  if ($verbose) {
+    echo "sapi     : ", php_sapi_name(), PHP_EOL;
+    echo "argv     : ", implode(" ", $args), PHP_EOL;
+    echo "jhp      : ", JHP_VERSION, PHP_EOL;
+    echo "node     : ", process.version, PHP_EOL;
+    echo "timezone : ", date_default_timezone_get(), PHP_EOL;
+  }
+
+  // Exit codes work like in PHP: `jhp script.jhp; echo $?`
+  exit($args.includes("--fail") ? 1 : 0);
+js?>

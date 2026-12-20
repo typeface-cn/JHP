@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+/**
+ * jhp-fpm — FastCGI process manager for JHP (nginx: `fastcgi_pass`, Apache: `mod_jhp`).
+ */
+
+import { runFpmCli } from '../src/sapi/fastcgi/main.js';
+
+const code = runFpmCli(process.argv.slice(2));
+Promise.resolve(code).then((value) => {
+  if (Number.isInteger(value) && value !== 0) process.exitCode = value;
+});

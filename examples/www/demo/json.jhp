@@ -1,0 +1,9 @@
+<?js
+  json_response({
+    ok: true,
+    sapi: $_SERVER.JHP_SAPI,
+    query: $_GET,
+    time: date("c"),
+    items: [1, 2, 3],
+  });
+js?>

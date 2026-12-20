@@ -1,0 +1,15 @@
+<?js
+  session_start();
+  $_SESSION.count = ($_SESSION.count || 0) + 1;
+  $count = $_SESSION.count;
+js?>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>会话示例</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+  <h1>Session 示例</h1>
+  <p>这是你第 <strong><?js= $count js?></strong> 次访问本页。</p>
+  <p>Session ID：<code><?js= session_id() js?></code></p>
+  <p><a href="/">返回首页</a></p>
+</body>
+</html>

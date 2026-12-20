@@ -1,0 +1,52 @@
+{
+  "name": "jhp",
+  "version": "0.1.7",
+  "description": "JHP — a PHP-style server-side templating and execution engine driven by JavaScript. Templates run between <?js and js?>, with CLI, built-in server, FastCGI (jhp-fpm) and Apache module SAPIs plus a shared extension system.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "jhp": "bin/jhp",
+    "jhp-fpm": "bin/jhp-fpm"
+  },
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./compiler": "./src/compiler/compiler.js",
+    "./runtime": "./src/runtime/runtime.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "ext",
+    "sapi",
+    "nginx",
+    "jhp.ini",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node tests/run.mjs",
+    "dev": "node bin/jhp -S 127.0.0.1:8000 -t examples/www",
+    "fpm": "node bin/jhp-fpm -l 127.0.0.1:9000 -c jhp.ini",
+    "lint": "node bin/jhp -l examples/www/index.jhp",
+    "apache": "cd sapi/apache && ./build.sh",
+    "build:ext": "bash ext/apcu/build.sh",
+    "build:bundle": "node build/bundle.mjs",
+    "build": "node build/bundle.mjs",
+    "build:win": "pwsh -File build/windows/build.ps1 -Zip"
+  },
+  "keywords": [
+    "jhp",
+    "php",
+    "template",
+    "fastcgi",
+    "nginx",
+    "apache",
+    "server-side"
+  ],
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

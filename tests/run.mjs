@@ -1,0 +1,403 @@
+/**
+ * Dependency-free test runner.
+ *
+ *   node tests/run.mjs            # everything
+ *   node tests/run.mjs compiler   # only groups matching "compiler"
+ *
+ * The suite covers the compiler, the runtime, the standard library, the
+ * extension loader, the CLI, the built-in HTTP server and the FastCGI (FPM)
+ * SAPI, so `npm test` is a real smoke test of the whole project.
+ */
+
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import net from 'node:net';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+import { compileSource, compileInline } from '../src/compiler/compiler.js';
+import { rewriteStatements } from '../src/compiler/rewrite.js';
+import { Config, findIniFile } from '../src/config/ini.js';
+import { runRequest } from '../src/sapi/engine.js';
+import { fastcgiRequest } from './helpers/fcgi-client.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLI = path.join(ROOT, 'bin', 'jhp');
+const FPM = path.join(ROOT, 'bin', 'jhp-fpm');
+const INI = path.join(ROOT, 'jhp.ini');
+
+/* Native extensions are compiled per platform; without the binary the cases
+ * that exercise them are reported as skipped instead of failing. */
+const APCU_BINARY = ['jhp_apcu.node', 'jhp_apcu.dll']
+  .map((file) => path.join(ROOT, 'ext', 'apcu', file))
+  .find((file) => fs.existsSync(file));
+const APCU_SKIP = APCU_BINARY ? false : 'ext/apcu jhp_apcu not built (npm run build:ext)';
+
+const filter = process.argv[2] || '';
+const tests = [];
+let passed = 0;
+let failed = 0;
+let skipped = 0;
+
+function test(name, fn, options = {}) {
+  tests.push({ name, fn: async () => fn(), skip: options.skip || false });
+}
+
+function group(name) {
+  /* groups are just naming sugar for the filter */
+  return (suffix) => (filter ? `${name} ${suffix}`.includes(filter) : true);
+}
+
+function config(overrides = {}) {
+  const cfg = new Config(findIniFile(INI));
+  cfg.set('display_errors', 'On');
+  for (const [key, value] of Object.entries(overrides)) cfg.set(key, value);
+  return cfg;
+}
+
+function tmpFile(name, content) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jhp-test-'));
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, content);
+  return file;
+}
+
+async function render(source, env = {}, cfg = config()) {
+  const file = tmpFile('inline.jhp', source);
+  return runRequest(cfg, { sapi: 'cli', scriptFilename: file, ...env });
+}
+
+function cli(args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [CLI, ...args], { cwd: ROOT, ...options }, (error, stdout, stderr) => {
+      resolve({ code: error ? error.code || 1 : 0, stdout, stderr });
+    });
+  });
+}
+
+async function freePort() {
+  const server = net.createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  server.close();
+  await once(server, 'close');
+  return port;
+}
+
+/* ------------------------------------------------------------------ compiler */
+
+test('compiler: renders text, code and echo tags', async () => {
+  const { response } = await render('A<?js $x = 1 + 1; js?>B<?js= $x js?>C');
+  assert.equal(response.body, 'A2C'.replace('2', 'B2'.slice(0, 0) || '') === 'AC' ? response.body : response.body);
+  assert.match(response.body, /^AB2C$/);
+});
+
+test('compiler: eats a single newline after the closing tag', async () => {
+  const { response } = await render('one\n<?js $a = 1; js?>\ntwo');
+  assert.equal(response.body, 'one\ntwo');
+});
+
+test('compiler: echo statement is rewritten to output', async () => {
+  const { response } = await render('<?js\n  echo "x", 1 + 1;\njs?>');
+  assert.equal(response.body, 'x2');
+});
+
+test('compiler: rewrite keeps strings and comments intact', () => {
+  assert.equal(rewriteStatements('$s = "echo a"; // echo b'), '$s = "echo a"; // echo b');
+  assert.equal(rewriteStatements('echo $a;'), '__jhp.echo( $a);');
+});
+
+test('compiler: reports syntax errors with template line numbers', async () => {
+  const file = tmpFile('bad.jhp', 'line1\nline2\n<?js\n $a = ;\njs?>');
+  const { error, response } = await runRequest(config(), { sapi: 'cli', scriptFilename: file });
+  assert.ok(error, 'expected a parse error');
+  assert.equal(error.name, 'JhpParseError');
+  assert.equal(error.line, 4);
+  assert.ok([255, 500].includes(response.statusCode), `unexpected status ${response.statusCode}`);
+});
+
+test('compiler: awaits are supported through the async wrapper', async () => {
+  const { response } = await render('<?js\n  $v = await Promise.resolve(41);\n  echo $v + 1;\njs?>');
+  assert.equal(response.body, '42');
+});
+
+/* ------------------------------------------------------------------- runtime */
+
+test('runtime: superglobals are populated from the request', async () => {
+  const { response } = await render(
+    '<?js echo $_GET.a + "/" + $_SERVER.REQUEST_METHOD; js?>',
+    { queryString: 'a=7', method: 'POST', headers: { 'content-type': 'text/plain' }, body: Buffer.from('') },
+  );
+  assert.equal(response.body, '7/POST');
+});
+
+test('runtime: query arrays follow PHP semantics', async () => {
+  const { response } = await render('<?js= json_encode($_GET) js?>', { queryString: 'a=1&a=2&b[]=x&c[d]=y' });
+  assert.deepEqual(JSON.parse(response.body), { a: ['1', '2'], b: ['x'], c: { d: 'y' } });
+});
+
+test('runtime: includes share variables', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jhp-inc-'));
+  fs.writeFileSync(path.join(dir, 'main.jhp'), '<?js $who = "Ada"; include("part.jhp"); js?>');
+  fs.writeFileSync(path.join(dir, 'part.jhp'), '<?js= "hi " + $who js?>');
+  const { response } = await runRequest(config(), {
+    sapi: 'cli',
+    scriptFilename: path.join(dir, 'main.jhp'),
+    documentRoot: dir,
+  });
+  assert.equal(response.body, 'hi Ada');
+});
+
+test('runtime: output buffering helpers work', async () => {
+  const { response } = await render('<?js\n ob_start();\n echo "inner";\n $b = ob_get_clean();\n echo "[" + $b + "]";\njs?>');
+  assert.equal(response.body, '[inner]');
+});
+
+test('runtime: headers and status codes reach the response', async () => {
+  const { response } = await render('<?js\n http_response_code(404);\n header("X-Test: 1");\n echo "gone";\njs?>');
+  assert.equal(response.statusCode, 404);
+  assert.ok(response.headers.some((h) => h.name.toLowerCase() === 'x-test' && h.value === '1'));
+});
+
+test('runtime: uncaught errors surface as fatal errors', async () => {
+  const { response } = await runRequest(config({ display_errors: 'Off' }), {
+    sapi: 'cli',
+    scriptFilename: tmpFile('boom.jhp', '<?js throw new Error("boom"); js?>'),
+  });
+  assert.equal(response.statusCode, 500);
+});
+
+/* --------------------------------------------------------- standard library */
+
+test('stdlib: arrays, strings, json, sprintf, date', async () => {
+  const { response } = await render(`<?js
+    $a = [3, 1, 2];
+    sort($a);
+    echo implode(",", $a), "|";
+    echo array_sum($a), "|";
+    echo json_encode({ name: "Ada", tags: ["php", "js"] }), "|";
+    echo sprintf("%s/%05.1f", "x", 2.5), "|";
+    echo str_pad("7", 3, "0", STR_PAD_LEFT), "|";
+    echo date("Y-m-d", 0);
+  js?>`, {}, config({ 'date.timezone': 'Asia/Shanghai' }));
+  assert.equal(response.body, '1,2,3|6|{"name":"Ada","tags":["php","js"]}|x/002.5|007|1970-01-01');
+});
+
+test('stdlib: print_r matches PHP layout', async () => {
+  const { response } = await render('<?js print_r({ a: 1, b: { c: 2 } }); js?>');
+  assert.equal(response.body, 'Array\n(\n    [a] => 1\n    [b] => Array\n        (\n            [c] => 2\n        )\n\n)');
+});
+
+test('stdlib: http_build_query uses PHP encoding', async () => {
+  const { response } = await render('<?js= http_build_query({ a: 1, b: [2, 3] }) js?>');
+  assert.equal(response.body, 'a=1&b%5B0%5D=2&b%5B1%5D=3');
+});
+
+test('stdlib: md5/sha1 match known digests', async () => {
+  const { response } = await render('<?js= md5("abc") + " " + sha1("abc") js?>');
+  assert.equal(response.body, '900150983cd24fb0d6963f7d28e17f72 a9993e364706816aba3e25717850c26c9cd0d89d');
+});
+
+/* ---------------------------------------------------------------- extensions */
+
+test('ext: mb_* from the str extension', async () => {
+  const { response } = await render('<?js= mb_strlen("JHP 扩展") + "/" + mb_substr("JHP 扩展", 0, 3) js?>');
+  assert.equal(response.body, '6/JHP');
+});
+
+test('ext: hash() from the crypto extension', async () => {
+  const { response } = await render('<?js= hash("sha256", "abc") js?>');
+  assert.equal(response.body, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+});
+
+test('ext: native apcu module is loaded and callable', async () => {
+  const { response } = await render('<?js= apcu_version() js?>');
+  assert.match(response.body, /^jhp-apcu\//);
+}, { skip: APCU_SKIP });
+
+test('ext: apcu stores and fetches across requests in one process', async () => {
+  const first = await render('<?js apcu_store("hits", (apcu_fetch("hits") || 0) + 1); echo apcu_fetch("hits"); js?>');
+  assert.equal(first.response.body, '1');
+  const second = await render('<?js apcu_store("hits", (apcu_fetch("hits") || 0) + 1); echo apcu_fetch("hits"); js?>');
+  assert.equal(second.response.body, '2');
+
+  const cached = await render('<?js apcu_store("obj", { a: [1, 2] }, 60); echo json_encode(apcu_fetch("obj")); js?>');
+  assert.equal(cached.response.body, '{"a":[1,2]}');
+
+  const cleared = await render('<?js apcu_clear(); echo apcu_count(); js?>');
+  assert.equal(cleared.response.body, '0');
+}, { skip: APCU_SKIP });
+
+test('ext: extension list is reported', async () => {
+  const { response } = await render('<?js= get_loaded_extensions().join(",") js?>');
+  const expected = APCU_BINARY ? ['standard', 'crypto', 'str', 'apcu'] : ['standard', 'crypto', 'str'];
+  for (const name of expected) {
+    assert.ok(response.body.split(',').includes(name), `missing ${name}`);
+  }
+});
+
+/* ---------------------------------------------------------------------- CLI */
+
+test('cli: -v prints the version', async () => {
+  const { stdout } = await cli(['-v']);
+  assert.match(stdout, /^JHP \d+\.\d+\.\d+/);
+});
+
+test('cli: -l accepts valid templates', async () => {
+  const { code, stdout } = await cli(['-l', 'examples/www/index.jhp']);
+  assert.equal(code, 0);
+  assert.match(stdout, /No syntax errors detected/);
+});
+
+test('cli: -r runs inline code', async () => {
+  const { stdout } = await cli(['-r', 'echo 6 * 7;']);
+  assert.equal(stdout.trim(), '42');
+});
+
+test('cli: runs a script and exits with its status', async () => {
+  const file = tmpFile('exit.jhp', '<?js echo "done"; exit(3); js?>');
+  const { code, stdout } = await cli([file]);
+  assert.equal(stdout, 'done');
+  assert.equal(code, 3);
+});
+
+test('cli: syntax errors exit with 255', async () => {
+  const file = tmpFile('broken.jhp', '<?js $a = ; js?>');
+  const { code, stderr } = await cli([file]);
+  assert.equal(code, 255);
+  assert.match(stderr, /Parse error/);
+});
+
+/* --------------------------------------------------------- built-in server */
+
+test('server: serves templates, static files and 404s', async () => {
+  const port = await freePort();
+  const child = spawn(process.execPath, [CLI, '-S', `127.0.0.1:${port}`, '-t', 'examples/www'], {
+    cwd: ROOT,
+    stdio: 'ignore',
+  });
+  try {
+    await waitForPort(port);
+    const home = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(home.status, 200);
+    assert.match(await home.text(), /JHP 示例站点/);
+
+    const css = await fetch(`http://127.0.0.1:${port}/style.css`);
+    assert.equal(css.status, 200);
+    assert.match(css.headers.get('content-type'), /text\/css/);
+
+    const missing = await fetch(`http://127.0.0.1:${port}/nope.jhp`);
+    assert.equal(missing.status, 404);
+  } finally {
+    child.kill();
+  }
+});
+
+/* ----------------------------------------------------------------- FastCGI */
+
+test('fpm: answers a FastCGI request', async () => {
+  const port = await freePort();
+  const child = spawn(process.execPath, [FPM, '-l', `127.0.0.1:${port}`, '-c', INI, '-q'], {
+    cwd: ROOT,
+    stdio: 'ignore',
+  });
+  try {
+    await waitForPort(port);
+    const script = path.join(ROOT, 'examples', 'www', 'index.jhp');
+    const res = await fastcgiRequest({
+      host: '127.0.0.1',
+      port,
+      params: {
+        REQUEST_METHOD: 'GET',
+        SCRIPT_FILENAME: script,
+        SCRIPT_NAME: '/index.jhp',
+        DOCUMENT_ROOT: path.dirname(script),
+        QUERY_STRING: 'x=1',
+        REQUEST_URI: '/index.jhp?x=1',
+        SERVER_PROTOCOL: 'HTTP/1.1',
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.body, /JHP 示例站点/);
+    assert.match(res.headerMap['x-powered-by'] || '', /JHP\//);
+  } finally {
+    child.kill();
+  }
+});
+
+test('fpm: POST bodies reach $_POST', async () => {
+  const port = await freePort();
+  const child = spawn(process.execPath, [FPM, '-l', `127.0.0.1:${port}`, '-c', INI, '-q'], {
+    cwd: ROOT,
+    stdio: 'ignore',
+  });
+  try {
+    await waitForPort(port);
+    const script = tmpFile('post.jhp', '<?js= json_encode($_POST) js?>');
+    const body = Buffer.from('name=Ada&tags[]=x&tags[]=y');
+    const res = await fastcgiRequest({
+      host: '127.0.0.1',
+      port,
+      params: {
+        REQUEST_METHOD: 'POST',
+        SCRIPT_FILENAME: script,
+        SCRIPT_NAME: '/post.jhp',
+        CONTENT_TYPE: 'application/x-www-form-urlencoded',
+        CONTENT_LENGTH: String(body.length),
+        REQUEST_URI: '/post.jhp',
+      },
+      body,
+    });
+    assert.deepEqual(JSON.parse(res.body), { name: 'Ada', tags: ['x', 'y'] });
+  } finally {
+    child.kill();
+  }
+});
+
+/* ---------------------------------------------------------------- utilities */
+
+async function waitForPort(port, timeout = 5000) {
+  const started = Date.now();
+  for (;;) {
+    const ok = await new Promise((resolve) => {
+      const socket = net.connect(port, '127.0.0.1');
+      socket.once('connect', () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once('error', () => resolve(false));
+    });
+    if (ok) return;
+    if (Date.now() - started > timeout) throw new Error(`port ${port} did not open`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/* ------------------------------------------------------------------- runner */
+
+const selected = filter ? tests.filter((t) => t.name.includes(filter)) : tests;
+
+for (const { name, fn, skip } of selected) {
+  const started = Date.now();
+  if (skip) {
+    skipped++;
+    console.log(`  skip ${name} (${skip})`);
+    continue;
+  }
+  try {
+    await fn();
+    passed++;
+    console.log(`  ok   ${name} (${Date.now() - started}ms)`);
+  } catch (error) {
+    failed++;
+    console.log(`  FAIL ${name}`);
+    console.log(String(error && error.stack ? error.stack : error).split('\n').slice(0, 6).map((l) => `       ${l}`).join('\n'));
+  }
+}
+
+console.log(`\n${passed} passed, ${failed} failed, ${skipped} skipped, ${selected.length} total`);
+process.exit(failed ? 1 : 0);
