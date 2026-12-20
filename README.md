@@ -366,7 +366,7 @@ vcbuild.bat release dll nosign x64     # → out\Release\libnode.dll + libnode.l
 
 ### 本地构建
 
-前置：Windows x64、Node.js 22、Visual Studio 2022（含 C++ 桌面开发）、Python 3、PowerShell 7。全程在 “Developer PowerShell for VS 2022” 里执行，或者先跑 `ilammy/msvc-dev-cmd`。
+前置：Windows x64、Node.js 22、Visual Studio 2022（含 C++ 桌面开发）、Python 3、PowerShell 7。Node 22 的 `vcbuild.bat` 只认 VS2022（`vswhere -version "[17.6,18.0)"`），所以 CI 固定在 `windows-2022` 镜像上，而不是已经换成 VS2026 的 `windows-latest`。全程在 “Developer PowerShell for VS 2022” 里执行，或者先跑 `ilammy/msvc-dev-cmd`。
 
 ```powershell
 # 1. Apache 头文件与导入库（Apache Lounge win64 包，含 include\ 与 lib\）
@@ -454,7 +454,7 @@ location ~ \.jhp$ {
 `.github/workflows/windows.yaml` 两个 job：
 
 1. **Tests (Linux)** — 便宜的前置门禁：`bash ext/apcu/build.sh` 编出 `jhp_apcu.node`（借 runner 自带的 node 头文件）→ `node tests/run.mjs`（29 项）→ `node build/bundle.mjs` → 从 bundle 直接跑 CLI / `-r` / `JHP_SAPI=fpm` / `-m` / CGI 五个入口的冒烟。模板、编译器、引擎的问题在这里就被拦住，不浪费 Windows 机时。
-2. **Build (Windows x64)** — `windows-latest` + Node 22 + MSVC x64：装 esbuild → 下 Apache Lounge → 下 Node 头文件 → `actions/cache` 命中 `.cache/libnode/{jhp8ts.dll,jhp8ts.lib}` 就跳过编译 Node（key = `jhp8ts-<node版本>-win64-v1`），没命中才跑 30–60 分钟的 `vcbuild.bat dll` → 编 5 个前端 + Apache 模块 + apcu → 打包 → 冒烟 → 上传 `jhp-win64` 与 `jhp-win64-binaries` 两个 artifact；`v*` tag 自动附到 Release。
+2. **Build (Windows x64)** — `windows-2022` + Node 22 + MSVC x64：装 esbuild → 下 Apache Lounge → 下 Node 头文件 → `actions/cache` 命中 `.cache/libnode/{jhp8ts.dll,jhp8ts.lib}` 就跳过编译 Node（key = `jhp8ts-<node版本>-win64-v1`），没命中才跑 30–60 分钟的 `vcbuild.bat dll` → 编 5 个前端 + Apache 模块 + apcu → 打包 → 冒烟 → 上传 `jhp-win64` 与 `jhp-win64-binaries` 两个 artifact；`v*` tag 自动附到 Release。
 
 ## 12. 许可
 

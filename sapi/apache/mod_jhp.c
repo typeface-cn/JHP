@@ -43,6 +43,8 @@
 #include "util_filter.h"
 #include "apr_thread_mutex.h"
 
+#include <string.h>
+
 #ifdef _WIN32
 /*
  * Implemented in jhp_engine_host.cpp (C++): starts the JHP engine on its own

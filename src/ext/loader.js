@@ -103,14 +103,17 @@ export class ExtensionManager {
 
   async loadOne(runtime, manifest) {
     const entry = path.resolve(manifest.dir, manifest.entry);
-    if (!fs.existsSync(entry)) {
-      throw new Error(`entry not found: ${entry}`);
-    }
 
+    // Native manifests keep the portable `.node` spelling; on Windows the file
+    // is `jhp_foo.dll`, so the extension resolves before it must exist.
     if (manifest.type === 'native') {
       const exportsObject = loadNativeModule(entry);
       this.#registerExports(runtime, exportsObject, manifest);
       return;
+    }
+
+    if (!fs.existsSync(entry)) {
+      throw new Error(`entry not found: ${entry}`);
     }
 
     const module = await importExtension(entry);
@@ -170,10 +173,14 @@ function loadNativeModule(file) {
   let resolved = path.resolve(file);
 
   // Windows builds name native extensions `jhp_foo.dll` (PHP style) while the
-  // manifests keep the portable `build/jhp_foo.node` spelling.
+  // manifests keep the portable `jhp_foo.node` spelling.
   if (!fs.existsSync(resolved) && resolved.endsWith('.node')) {
     const candidate = resolved.replace(/\.node$/, '.dll');
     if (fs.existsSync(candidate)) resolved = candidate;
+  }
+
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`native module not found: ${resolved}`);
   }
 
   if (nativeCache.has(resolved)) return nativeCache.get(resolved);

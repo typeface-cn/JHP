@@ -50,7 +50,12 @@ if (-not (Test-Path $builtDll) -or $Force) {
         $url = "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion.tar.gz"
         $tarball = Join-Path $Destination "node-v$NodeVersion.tar.gz"
         Write-Host "libnode: downloading $url (Node sources, ~90 MB)"
-        Invoke-WebRequest -Uri $url -OutFile $tarball -UseBasicParsing -TimeoutSec 1800
+        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+            & curl.exe -fL --retry 3 --retry-delay 2 --max-time 1800 -o $tarball $url
+        } else {
+            Invoke-WebRequest -Uri $url -OutFile $tarball -UseBasicParsing -TimeoutSec 1800
+        }
+        if (-not (Test-Path $tarball)) { throw "download failed: $url" }
         Write-Host 'libnode: extracting'
         tar -xzf $tarball -C $Destination
         if ($LASTEXITCODE -ne 0) { throw 'tar extraction failed' }
@@ -90,6 +95,15 @@ foreach ($line in $lines) {
 if ($names.Count -lt 100) {
     throw "only $($names.Count) exports found in libnode.dll — dumpbin parsing failed"
 }
+
+# The front-ends only need one symbol: node::Start(argc, argv). If the DLL does
+# not export it the link fails much later with an unhelpful LNK2019, so check now.
+$start = $names | Where-Object { $_ -eq 'Start' -or $_ -like '*Start@node@@*' } | Select-Object -First 1
+if (-not $start) {
+    $sample = ($names | Select-Object -First 8) -join ', '
+    throw "libnode.dll does not export node::Start — cannot build the front-ends. First exports: $sample"
+}
+Write-Host "libnode: node::Start exported as $start"
 
 $builder = New-Object System.Text.StringBuilder
 [void]$builder.AppendLine('LIBRARY jhp8ts.dll')

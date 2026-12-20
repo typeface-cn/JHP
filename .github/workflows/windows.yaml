@@ -47,7 +47,7 @@ jobs:
         run: node --version
 
       - name: Install bundling tools
-        run: npm install --no-save --no-audit --no-fund esbuild postject
+        run: npm install --no-save --no-audit --no-fund esbuild
 
       - name: Build native extension (apcu)
         run: bash ext/apcu/build.sh
@@ -72,7 +72,11 @@ jobs:
   windows:
     name: Build (Windows x64)
     needs: test
-    runs-on: windows-latest
+    # Node 22's vcbuild.bat probes vswhere for Visual Studio [17.6, 18.0), i.e.
+    # VS2022; `windows-latest` now ships the VS2026 image, so pin the image that
+    # matches the toolset we compile Node with. Apache Lounge's VS17 packages
+    # (also v143) then match the module exactly.
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
@@ -120,7 +124,7 @@ jobs:
 
       - name: Install bundling tools
         shell: pwsh
-        run: npm install --no-save --no-audit --no-fund esbuild postject
+        run: npm install --no-save --no-audit --no-fund esbuild
 
       - name: Download Apache httpd (headers + import libraries)
         shell: pwsh
@@ -133,7 +137,8 @@ jobs:
           $url = "https://nodejs.org/dist/v$version/node-v$version-win-x64.zip"
           Write-Host "downloading $url"
           New-Item -ItemType Directory -Force .cache/node | Out-Null
-          Invoke-WebRequest -Uri $url -OutFile .cache/node/node.zip -UseBasicParsing
+          curl.exe -fL --retry 3 --retry-delay 2 --max-time 900 -o .cache/node/node.zip $url
+          if (-not (Test-Path .cache/node/node.zip)) { throw "download failed: $url" }
           Expand-Archive .cache/node/node.zip -DestinationPath .cache/node/extract -Force
           $inner = Get-ChildItem .cache/node/extract -Directory | Select-Object -First 1
           Copy-Item "$($inner.FullName)\*" .cache/node -Recurse -Force

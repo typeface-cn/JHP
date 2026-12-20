@@ -74,7 +74,7 @@ if (-not (Test-Path (Join-Path $nodeInclude 'node.h')) -and -not $SkipFrontends)
 
 # ------------------------------------------------------------------ 2. engine
 Write-Step 'engine bundle (dist\jhp-runtime.cjs)'
-foreach ($pkg in @('esbuild', 'postject')) {
+foreach ($pkg in @('esbuild')) {
     if (-not (Test-Path (Join-Path $root "node_modules\$pkg"))) {
         Write-Host "build: installing $pkg"
         & npm install --no-save --no-audit --no-fund $pkg
@@ -224,7 +224,8 @@ if (-not $SkipTests -and -not $SkipFrontends) {
         $env:SCRIPT_FILENAME = Join-Path $OutDir 'examples\www\demo\json.jhp'
         $env:SCRIPT_NAME = '/demo/json.jhp'
         $env:REMOTE_ADDR = '127.0.0.1'
-        $cgi = (& (Join-Path $OutDir 'jhp-cgi.exe') | Out-String)
+        # Empty stdin keeps the CGI SAPI from waiting on an interactive console.
+        $cgi = ('' | & (Join-Path $OutDir 'jhp-cgi.exe') | Out-String)
         foreach ($key in $saved.Keys) {
             if ($null -eq $saved[$key]) { Remove-Item "Env:\$key" -ErrorAction SilentlyContinue }
             else { Set-Item "Env:\$key" $saved[$key] }
