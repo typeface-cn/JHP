@@ -21,6 +21,18 @@
  * from any host thread and is simply serialised.
  */
 
+// Windows headers define min()/max() as macros, which breaks the
+// std::numeric_limits<...>::max() calls inside v8's headers (C2589). Nothing
+// here needs those macros.
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#endif
+
 #define JHP_EMBED_BUILD 1
 #include "jhp_embed.h"
 
@@ -70,15 +82,10 @@ void InitNodeOnce() {
   const InitFlags flags = static_cast<InitFlags>(
       InitFlags::kNoDefaultSignalHandling | InitFlags::kNoInitializeV8 |
       InitFlags::kNoInitializeNodeV8Platform);
-  // Node 18 hands back a unique_ptr, Node 20+ returns the value by move.
-#if NODE_MAJOR_VERSION >= 20
+  // Node 18 hands back a unique_ptr, Node 20+ a shared_ptr — `auto` plus `->`
+  // works for both, so this does not need a version branch.
   auto init = node::InitializeOncePerProcess(args, flags);
-  const bool early = init.early_return();
-#else
-  std::unique_ptr<node::InitializationResult> init =
-      node::InitializeOncePerProcess(args, flags);
   const bool early = init->early_return();
-#endif
   if (early) {
     g_node_bootstrap_error = "node refused to start";
     return;
@@ -262,14 +269,15 @@ void StartEngine(jhp_engine* engine) {
   args.push_back("--embed");
   std::vector<std::string> exec_args;
 
-  // Node 18 takes an IsolateData, Node 20+ takes the isolate and loop.
-#if NODE_MAJOR_VERSION >= 20
-  engine->env = node::CreateEnvironment(engine->isolate, &engine->loop, context, args, exec_args);
-#else
+  // Node 18, 20 and 22 all take an IsolateData here; only the 19/20 dev window
+  // had an isolate+loop overload, and it is gone again in 22.
   engine->isolate_data =
       node::CreateIsolateData(engine->isolate, &engine->loop, g_platform);
+  if (engine->isolate_data == nullptr) {
+    engine->last_error = "node::CreateIsolateData failed";
+    return;
+  }
   engine->env = node::CreateEnvironment(engine->isolate_data, context, args, exec_args);
-#endif
   if (engine->env == nullptr) {
     engine->last_error = "node::CreateEnvironment failed";
     return;
@@ -546,12 +554,10 @@ void jhp_engine_free(jhp_engine* engine) {
         node::FreeEnvironment(engine->env);
         engine->env = nullptr;
       }
-#if NODE_MAJOR_VERSION < 20
       if (engine->isolate_data != nullptr) {
         node::FreeIsolateData(engine->isolate_data);
         engine->isolate_data = nullptr;
       }
-#endif
     }
     engine->call.Reset();
     engine->context.Reset();
