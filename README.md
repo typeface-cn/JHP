@@ -42,7 +42,7 @@ Windows 发行包采用 PHP 的文件布局：一个 `jhp8ts.dll` 运行时（�
 
 ```bash
 cd jhp
-node bin/jhp -v                 # JHP 0.1.8 (cli)
+node bin/jhp -v                 # JHP 0.1.9 (cli)
 node bin/jhp -S 127.0.0.1:8000 -t examples/www
 # 打开 http://127.0.0.1:8000/
 ```
@@ -87,7 +87,7 @@ js?>
 
 默认开启输出缓冲（`output_buffering = 4096`）。`ob_start` / `ob_get_clean` / `ob_end_flush` / `ob_get_level` / `ob_flush` / `ob_clean` / `ob_get_flush` 全部可用；`header()`、`http_response_code()`、`setcookie()`、`session_start()`、`$_SESSION`、`session_regenerate_id()` 与 PHP 行为对齐。
 
-响应结束时自动补 `Content-Type: text/html; charset=UTF-8` 和 `X-Powered-By: JHP/0.1.8`（由 `expose_jhp` 控制）。
+响应结束时自动补 `Content-Type: text/html; charset=UTF-8` 和 `X-Powered-By: JHP/0.1.9`（由 `expose_jhp` 控制）。
 
 ### include
 
@@ -309,6 +309,10 @@ pwsh build/windows/build-embed.ps1 -LibNode .cache\libnode\jhp8ts.lib `
   可以在任意线程调用（内部串行化）。
 - **`jhp-embed.cjs` 必须和 `libjhp.dll` / `libjhp.so` 放一起**（默认 `<appRoot>/dist/jhp-embed.cjs`，
   找不到就退到 `<appRoot>/jhp-embed.cjs`）；库里有 `build/embed.sh` 复制它的那一步。
+- **宿主不要卸载这个库**：`jhp_engine_free` 可以随便调（worker 退役就该调），但
+  `FreeLibrary` / `dlclose` 不要调。Node 运行时注册的 C++ 静态析构与 `atexit` 会活过
+  这次 unmap，故障不在卸载时报，而是在进程退出阶段变成一个看似无关的
+  `0xC0000005`。Windows CI 上就踩过这个。
 - **出问题先看探针**：`native/embed/jhp_embed_probe.c` 是同一套调用的最小 C 版，
   每步打印 `stage N:` 并强制 flush；设 `JHP_PROBE_LOAD_ONLY=1` 只验「库能不能加载 +
   符号齐不齐」，设 `JHP_EMBED_TRACE=1` 让库自己打印 `[jhp-embed] init: ...` /
@@ -410,7 +414,7 @@ jhp/
 Windows 发行包走的是 **PHP 的文件布局**，不是"每个 exe 各带一份 V8"：
 
 ```
-jhp-0.1.8-win64.zip
+jhp-0.1.9-win64.zip
 ├── jhp.exe                  CLI（含内置服务器），约 100 KB
 ├── jhp-win.exe              同上，但 /SUBSYSTEM:WINDOWS，不弹控制台
 ├── jhp-cgi.exe              CGI SAPI（IIS / 老式 CGI 面板）
@@ -502,7 +506,7 @@ pwsh build/windows/build.ps1 `
   -Zip
 ```
 
-产物：`dist/win64/{jhp.exe, jhp-cgi.exe, jhpdbg.exe, jhp-win.exe, jhp-fpm.exe, jhp8ts.dll, jhp8apache2_4.dll, ext/apcu/jhp_apcu.dll, …}` 与 `dist/jhp-0.1.8-win64.zip`。
+产物：`dist/win64/{jhp.exe, jhp-cgi.exe, jhpdbg.exe, jhp-win.exe, jhp-fpm.exe, jhp8ts.dll, jhp8apache2_4.dll, ext/apcu/jhp_apcu.dll, …}` 与 `dist/jhp-0.1.9-win64.zip`。
 
 可单独调用的脚本：
 
@@ -560,7 +564,7 @@ location ~ \.jhp$ {
 
 ### 体积
 
-实测（Windows x64，Node 22.24.0，0.1.8）：
+实测（Windows x64，Node 22.24.0，0.1.9）：
 
 | 文件 | 大小 |
 | --- | --- |
@@ -569,7 +573,7 @@ location ~ \.jhp$ {
 | `jhp-runtime.cjs` | 247 KiB |
 | `jhp8apache2_4.dll` | 37.5 KiB |
 | `ext/apcu/jhp_apcu.dll` | 17 KiB |
-| `jhp-0.1.8-win64.zip` | 34.5 MiB |
+| `jhp-0.1.9-win64.zip` | 34.5 MiB |
 
 也就是说：运行时只有一份，加多少个 SAPI 都不增加体积——这正是 PHP 那种拆分的好处。
 

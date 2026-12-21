@@ -11,6 +11,14 @@
  *
  * Every string crossing this boundary is UTF-8. Request and response bodies are
  * base64 inside the JSON envelope so binary output survives.
+ *
+ * Lifecycle contract:
+ *   - jhp_engine_new() once per worker, jhp_engine_exec() per request,
+ *     jhp_engine_free() when the worker retires; engines are independent.
+ *   - Never unload this library (FreeLibrary/dlclose). The runtime registers
+ *     C++ static destructors and atexit handlers that outlive the unmap, so the
+ *     fault surfaces later, during process exit, as an unrelated-looking
+ *     access violation. Let the OS reclaim it at exit instead.
  */
 
 #ifndef JHP_EMBED_H
@@ -85,7 +93,7 @@ JHP_EMBED_API void jhp_result_free(jhp_result* result);
 /** Stops the engine and releases its isolate. */
 JHP_EMBED_API void jhp_engine_free(jhp_engine* engine);
 
-/** Version of the embedded engine, e.g. "JHP 0.1.8". */
+/** Version of the embedded engine, e.g. "JHP 0.1.9". */
 JHP_EMBED_API const char* jhp_engine_version(void);
 
 /** 1 when the engine finished start-up, 0 otherwise. */

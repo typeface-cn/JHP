@@ -14,7 +14,8 @@
  * engine crashed while starting V8" in a CI log.
  *
  * Set JHP_PROBE_LOAD_ONLY=1 to stop after the library is loaded and the entry
- * points are resolved.
+ * points are resolved. Set JHP_PROBE_UNLOAD=1 to also FreeLibrary() at the end —
+ * off by default, see the note by probe_close() below.
  */
 
 #include <stdio.h>
@@ -56,7 +57,22 @@ static probe_lib probe_open(const char* path, char* err, size_t n) {
   }
   return handle;
 }
-static void probe_close(probe_lib handle) { FreeLibrary(handle); }
+/*
+ * Hosts must NOT unload this library. libjhp.dll (and the jhp8ts.dll it imports)
+ * registers C++ static destructors and atexit handlers; FreeLibrary() unmaps the
+ * code while those registrations survive, so the crash lands later, in the
+ * process-exit path, as an access violation that looks unrelated to the unload.
+ * Windows CI hit exactly that (0xC0000005 after "probe: ok"). Unless the process
+ * is going to keep running and load the library again, let the OS reclaim it.
+ */
+static void probe_close(probe_lib handle) {
+  const char* unload = getenv("JHP_PROBE_UNLOAD");
+  if (unload != NULL && strcmp(unload, "1") == 0) {
+    FreeLibrary(handle);
+  } else {
+    printf("library left loaded (set JHP_PROBE_UNLOAD=1 to FreeLibrary it)\n");
+  }
+}
 static void* probe_sym(probe_lib handle, const char* name) {
   /* Two hops: MSVC warns when a function pointer is cast straight to void*. */
   return (void*)(uintptr_t)GetProcAddress(handle, name);
@@ -72,7 +88,14 @@ static probe_lib probe_open(const char* path, char* err, size_t n) {
   if (handle == NULL) snprintf(err, n, "dlopen %s: %s", path, dlerror());
   return handle;
 }
-static void probe_close(probe_lib handle) { dlclose(handle); }
+static void probe_close(probe_lib handle) {
+  const char* unload = getenv("JHP_PROBE_UNLOAD");
+  if (unload != NULL && strcmp(unload, "1") == 0) {
+    dlclose(handle);
+  } else {
+    printf("library left loaded (set JHP_PROBE_UNLOAD=1 to dlclose it)\n");
+  }
+}
 static void* probe_sym(probe_lib handle, const char* name) { return dlsym(handle, name); }
 #endif
 

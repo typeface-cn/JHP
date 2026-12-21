@@ -575,31 +575,41 @@ void jhp_engine_free(jhp_engine* engine) {
   {
     std::lock_guard<std::mutex> guard(engine->mu);
     if (engine->isolate != nullptr) {
-      v8::Locker locker(engine->isolate);
-      v8::Isolate::Scope isolate_scope(engine->isolate);
-      if (engine->env != nullptr) {
-        node::Stop(engine->env);
-        node::FreeEnvironment(engine->env);
-        engine->env = nullptr;
+      {
+        // Globals have to be reset while the isolate is still alive and locked;
+        // Isolate::Dispose() has to happen *after* Isolate::Scope has exited.
+        v8::Locker locker(engine->isolate);
+        v8::Isolate::Scope isolate_scope(engine->isolate);
+        if (engine->env != nullptr) {
+          Trace("free: node::Stop");
+          node::Stop(engine->env);
+          Trace("free: node::FreeEnvironment");
+          node::FreeEnvironment(engine->env);
+          engine->env = nullptr;
+        }
+        if (engine->isolate_data != nullptr) {
+          Trace("free: node::FreeIsolateData");
+          node::FreeIsolateData(engine->isolate_data);
+          engine->isolate_data = nullptr;
+        }
+        Trace("free: reset globals");
+        engine->call.Reset();
+        engine->context.Reset();
       }
-      if (engine->isolate_data != nullptr) {
-        node::FreeIsolateData(engine->isolate_data);
-        engine->isolate_data = nullptr;
-      }
-    }
-    engine->call.Reset();
-    engine->context.Reset();
-    if (engine->isolate != nullptr) {
+      Trace("free: UnregisterIsolate");
       g_platform->UnregisterIsolate(engine->isolate);
+      Trace("free: Isolate::Dispose");
       engine->isolate->Dispose();
       engine->isolate = nullptr;
     }
     if (engine->loop_ready) {
+      Trace("free: uv_loop_close");
       uv_run(&engine->loop, UV_RUN_NOWAIT);
       uv_loop_close(&engine->loop);
       engine->loop_ready = false;
     }
   }
+  Trace("free: done");
   delete engine;
 }
 

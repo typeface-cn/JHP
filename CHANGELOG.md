@@ -1,5 +1,15 @@
 # 变更记录
 
+## 0.1.9
+
+- 修 Windows 上「渲染成功、进程退出崩」：`jhp8ts.dll` 里的 Node/V8 注册了 C++ 静态析构与
+  `atexit`，宿主 `FreeLibrary` 之后这些注册仍指向已 unmap 的代码，故障落在进程退出阶段，
+  表现为与卸载无关的 `0xC0000005`。探针不再默认卸载库（`JHP_PROBE_UNLOAD=1` 保留对照），
+  头文件与 README 写明这条契约。
+- `jhp_engine_free` 收尾顺序修正：`call`/`context` 两个 `Global` 的 `Reset()` 移进
+  `Isolate::Scope` + `Locker` 内，`Isolate::Dispose()` 留在 scope 之外；整条收尾链补了
+  `free: …` 阶段的 `JHP_EMBED_TRACE` 点，退出路径的故障从此能细分到具体一步。
+
 ## 0.1.8
 
 按 PHP 手册补能力面，并清掉实现里重复注册的部分：
