@@ -210,6 +210,25 @@ jobs:
             -Out dist/win64
           if (-not (Test-Path dist/win64/libjhp.dll)) { throw "libjhp.dll was not produced" }
 
+      # Compiling proves the ABI type-checks; this proves jhp_engine_exec()
+      # really renders inside a host process — the same entry points FrankenJHP
+      # dlopen()s. The probe exe lives in TEMP so dist keeps only what PHP's own
+      # zip would ship.
+      - name: Run the embedded engine (probe)
+        shell: pwsh
+        run: |
+          $env:PATH = "$pwd\dist\win64;$env:PATH"
+          $exe = Join-Path $env:TEMP "jhp-embed-probe.exe"
+          cl /nologo /O2 /MD /I native\embed "/Fe:$exe" native\embed\jhp_embed_probe.c
+          if ($LASTEXITCODE -ne 0) { throw "probe build failed" }
+          $root = (Resolve-Path examples\www).Path
+          $bundle = (Resolve-Path dist\win64\jhp-embed.cjs).Path
+          $lib = (Resolve-Path dist\win64\libjhp.dll).Path
+          $out = & $exe $root $bundle $lib (Split-Path $lib -Parent) 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch "status: 200") { throw "the embedded engine did not render (see output above)" }
+          if ($out -notmatch "probe: ok") { throw "the probe did not exit cleanly" }
+
       - name: Build distribution
         shell: pwsh
         run: |
