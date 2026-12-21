@@ -37,8 +37,11 @@ if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
 }
 
 if (-not $Include) {
-    # The node source tree we may have built libnode from.
-    $Include = if (Test-Path ".cache\node-src\include\node\node.h") { ".cache\node-src\include\node" } else { "" }
+    # Wherever node.h happens to live: the headers tarball CI unpacks (node/),
+    # or a node source tree we built libnode from (node-src/).
+    foreach ($candidate in @(".cache\node\include\node", ".cache\node-headers\include\node", ".cache\node-src\include\node")) {
+        if (Test-Path (Join-Path $candidate "node.h")) { $Include = $candidate; break }
+    }
 }
 if (-not (Test-Path (Join-Path $Include "node.h"))) {
     throw "node.h not found (pass -Include <dir with node.h>)"
@@ -55,7 +58,7 @@ if (-not (Test-Path "dist\jhp-embed.cjs")) {
 
 $obj = Join-Path $env:TEMP "jhp_embed.obj"
 Write-Host "==> compiling libjhp.dll"
-cl /nologo /LD /std:c++17 /EHsc /O2 /MD /DNDEBUG /DJHP_EMBED_BUILD `
+cl /nologo /LD /std:c++20 /EHsc /O2 /MD /DNDEBUG /DJHP_EMBED_BUILD `
     /I $Include `
     /Fo:$obj `
     native\embed\jhp_embed.cpp `

@@ -298,7 +298,7 @@ NODE_INCLUDE=/opt/node-shared/include/node NODE_LIB=/opt/node-shared/lib build/e
 
 # Windows —— MSVC，链的是 jhp8ts.lib，所以安装包里只有一个 libnode
 pwsh build/windows/build-embed.ps1 -LibNode .cache\libnode\jhp8ts.lib `
-     -Include .cache\node-headers\include\node -Out dist\win64
+     -Include .cache\node\include\node -Out dist\win64
 ```
 
 要点：

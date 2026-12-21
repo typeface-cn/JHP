@@ -186,7 +186,7 @@ jobs:
         run: |
           ./build/windows/build-embed.ps1 `
             -LibNode .cache/libnode/jhp8ts.lib `
-            -Include .cache/node-headers/include/node `
+            -Include .cache/node/include/node `
             -Out dist/win64
           if (-not (Test-Path dist/win64/libjhp.dll)) { throw "libjhp.dll was not produced" }
 
