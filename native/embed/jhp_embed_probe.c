@@ -230,7 +230,9 @@ int main(int argc, char** argv) {
       for (int j = 0; j < built; j++) engine_free(pool[j]);
       return 1;
     }
-    printf("engine %d: status %d\n", i + 1, result.status);
+    /* Keep the literal "status: 200" in the line: the CI assertion greps for
+     * it, and it is the shortest thing a reader can eyeball in a log. */
+    printf("engine %d: status: %d\n", i + 1, result.status);
     if (i == 0) printf("payload head: %.160s\n", result.body ? result.body : "(null)");
     result_free(&result);
   }

@@ -15,7 +15,10 @@
 - `CreateEnvironment` 传 `EnvironmentFlags::kNoCreateInspector`：inspector 的 io 线程标志是
   进程级 once-flag，第二个 Environment 再走 `Agent::Start` 会 abort；模板引擎不需要 inspector。
 - 探针默认建两个 engine 并各渲染一次（`JHP_PROBE_ENGINES` 可调），这样 Windows CI 能覆盖
-  多 isolate；单 engine 的探针永远看不到上面两个进程级单例问题。
+  多 isolate；单 engine 的探针永远看不到上面两个进程级单例问题。每行写成
+  `engine N: status: 200`，刻意保留 `status: 200` 这个字面量，CI 的断言就是找它。
+- workflow 的探针断言从「输出里出现一次 `status: 200`」改成「每个 engine 都是 200」：
+  池子起得来、第二个 isolate 坏掉，正是旧断言看不见的失败。
 - `jhp_engine_free` 收尾顺序修正：`call`/`context` 两个 `Global` 的 `Reset()` 移进
   `Isolate::Scope` + `Locker` 内，`Isolate::Dispose()` 留在 scope 之外；整条收尾链补了
   `free: …` 阶段的 `JHP_EMBED_TRACE` 点，退出路径的故障从此能细分到具体一步。
