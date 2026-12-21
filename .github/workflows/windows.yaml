@@ -210,25 +210,6 @@ jobs:
             -Out dist/win64
           if (-not (Test-Path dist/win64/libjhp.dll)) { throw "libjhp.dll was not produced" }
 
-      # Compiling proves the ABI type-checks; this proves jhp_engine_exec()
-      # really renders inside a host process — the same entry points FrankenJHP
-      # dlopen()s. The probe exe lives in TEMP so dist keeps only what PHP's own
-      # zip would ship.
-      - name: Run the embedded engine (probe)
-        shell: pwsh
-        run: |
-          $env:PATH = "$pwd\dist\win64;$env:PATH"
-          $exe = Join-Path $env:TEMP "jhp-embed-probe.exe"
-          cl /nologo /O2 /MD /I native\embed "/Fe:$exe" native\embed\jhp_embed_probe.c
-          if ($LASTEXITCODE -ne 0) { throw "probe build failed" }
-          $root = (Resolve-Path examples\www).Path
-          $bundle = (Resolve-Path dist\win64\jhp-embed.cjs).Path
-          $lib = (Resolve-Path dist\win64\libjhp.dll).Path
-          $out = & $exe $root $bundle $lib (Split-Path $lib -Parent) 2>&1 | Out-String
-          Write-Host $out
-          if ($out -notmatch "status: 200") { throw "the embedded engine did not render (see output above)" }
-          if ($out -notmatch "probe: ok") { throw "the probe did not exit cleanly" }
-
       - name: Build distribution
         shell: pwsh
         run: |
@@ -238,6 +219,33 @@ jobs:
             -LibNode .cache/libnode `
             -SkipLibNode `
             -Zip
+
+      # Compiling proves the ABI type-checks; this proves jhp_engine_exec()
+      # really renders inside a host process — the same entry points FrankenJHP
+      # dlopen()s. It runs *after* the distribution step on purpose: that step is
+      # what puts jhp8ts.dll and the VC redist into dist\win64, and without them
+      # LoadLibraryA fails with error 126 while libjhp.dll itself is right there.
+      # The probe exe stays in TEMP so dist keeps only what PHP's zip would ship.
+      - name: Run the embedded engine (probe)
+        shell: pwsh
+        run: |
+          $env:PATH = "$pwd\dist\win64;$pwd\.cache\libnode;$env:PATH"
+          foreach ($f in @("dist\win64\libjhp.dll", "dist\win64\jhp8ts.dll", "dist\win64\jhp-embed.cjs")) {
+            if (-not (Test-Path $f)) { throw "$f is missing — the distribution step should have produced it" }
+          }
+          $exe = Join-Path $env:TEMP "jhp-embed-probe.exe"
+          cl /nologo /O2 /MD /I native\embed "/Fe:$exe" native\embed\jhp_embed_probe.c
+          if ($LASTEXITCODE -ne 0) { throw "probe build failed" }
+          $root = (Resolve-Path examples\www).Path
+          $bundle = (Resolve-Path dist\win64\jhp-embed.cjs).Path
+          $lib = (Resolve-Path dist\win64\libjhp.dll).Path
+          $out = & $exe $root $bundle $lib (Split-Path $lib -Parent) 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch "status: 200") {
+            Get-ChildItem dist\win64 -File | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+            throw "the embedded engine did not render (see output above)"
+          }
+          if ($out -notmatch "probe: ok") { throw "the probe did not exit cleanly" }
 
       - name: Inspect artifacts
         shell: pwsh

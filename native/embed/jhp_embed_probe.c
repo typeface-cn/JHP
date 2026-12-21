@@ -20,8 +20,18 @@ typedef HMODULE probe_lib;
 static probe_lib probe_open(const char* path, char* err, size_t n) {
   HMODULE handle = LoadLibraryA(path);
   if (handle == NULL) {
-    snprintf(err, n, "LoadLibraryA(%s) failed (Win32 error %lu)", path,
-             (unsigned long)GetLastError());
+    const unsigned long plain = (unsigned long)GetLastError();
+    // Error 126 means a *dependency* is missing, not the file itself. Retry with
+    // the library's own directory as the search base, so jhp8ts.dll is found
+    // beside libjhp.dll even when that directory is not on PATH.
+    handle = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (handle == NULL) {
+      snprintf(err, n,
+               "LoadLibraryA(%s) failed: Win32 error %lu, then %lu with "
+               "LOAD_WITH_ALTERED_SEARCH_PATH (126 = a dependency DLL is missing, "
+               "usually jhp8ts.dll beside libjhp.dll)",
+               path, plain, (unsigned long)GetLastError());
+    }
   }
   return handle;
 }
