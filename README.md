@@ -297,8 +297,10 @@ NODE_PREFIX=/opt/node-shared build/embed.sh        # → build/embed/libjhp.so
 NODE_INCLUDE=/opt/node-shared/include/node NODE_LIB=/opt/node-shared/lib build/embed.sh
 
 # Windows —— MSVC，链的是 jhp8ts.lib，所以安装包里只有一个 libnode
+# libuv 是静态链进 jhp8ts.dll 的，导出表里没有 uv_*，所以还要给一份 libuv.lib
 pwsh build/windows/build-embed.ps1 -LibNode .cache\libnode\jhp8ts.lib `
-     -Include .cache\node\include\node -Out dist\win64
+     -Include .cache\node\include\node -UvLib .cache\libnode\libuv.lib `
+     -Out dist\win64
 ```
 
 要点：

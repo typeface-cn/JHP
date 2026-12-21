@@ -105,7 +105,8 @@ jobs:
           path: |
             .cache/libnode/jhp8ts.dll
             .cache/libnode/jhp8ts.lib
-          key: jhp8ts-${{ steps.nodever.outputs.version }}-win64-v1
+            .cache/libnode/libuv.lib
+          key: jhp8ts-${{ steps.nodever.outputs.version }}-win64-v2
 
       - name: Toolchain
         shell: pwsh
@@ -168,6 +169,23 @@ jobs:
         shell: pwsh
         run: ./build/windows/get-libnode.ps1 -Destination .cache/libnode -NodeVersion "${{ steps.nodever.outputs.version }}"
 
+      # libjhp.dll calls uv_loop_init/uv_run itself. libuv is linked *statically*
+      # into jhp8ts.dll, so its symbols are not in the export table — keep a copy
+      # of libuv.lib beside jhp8ts.lib for the embed build to link against.
+      - name: Stage libuv for the embed build
+        id: libuv
+        if: steps.libnode.outcome == 'success'
+        shell: pwsh
+        run: |
+          $dest = ".cache/libnode/libuv.lib"
+          if (Test-Path $dest) { Write-Host "libuv: already staged at $dest"; exit 0 }
+          $found = Get-ChildItem ".cache/libnode" -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -in @("libuv.lib", "uv.lib") -and $_.FullName -match "out\\Release" } |
+            Select-Object -First 1
+          if (-not $found) { throw "libuv.lib not found in the Node build tree (.cache/libnode/node-v*) — clear the jhp8ts cache and rebuild" }
+          Copy-Item $found.FullName $dest -Force
+          Write-Host "libuv: $($found.FullName) -> $dest ($([math]::Round($found.Length/1MB,1)) MB)"
+
       # Save immediately (not in a post step) so a failure further down the
       # pipeline does not throw away 40 minutes of Node compilation.
       - name: Save the runtime DLL (libnode)
@@ -177,7 +195,8 @@ jobs:
           path: |
             .cache/libnode/jhp8ts.dll
             .cache/libnode/jhp8ts.lib
-          key: jhp8ts-${{ steps.nodever.outputs.version }}-win64-v1
+            .cache/libnode/libuv.lib
+          key: jhp8ts-${{ steps.nodever.outputs.version }}-win64-v2
 
       - name: Build the embeddable library (libjhp.dll)
         shell: pwsh
@@ -187,6 +206,7 @@ jobs:
           ./build/windows/build-embed.ps1 `
             -LibNode .cache/libnode/jhp8ts.lib `
             -Include .cache/node/include/node `
+            -UvLib .cache/libnode/libuv.lib `
             -Out dist/win64
           if (-not (Test-Path dist/win64/libjhp.dll)) { throw "libjhp.dll was not produced" }
 
