@@ -6,6 +6,16 @@
   `atexit`，宿主 `FreeLibrary` 之后这些注册仍指向已 unmap 的代码，故障落在进程退出阶段，
   表现为与卸载无关的 `0xC0000005`。探针不再默认卸载库（`JHP_PROBE_UNLOAD=1` 保留对照），
   头文件与 README 写明这条契约。
+- 每请求一个 realm：`compiler.createTemplateContext()` 给每个 `Runtime` 建独立的
+  `vm.createContext()`，编译缓存命中时用 `compiled.bind(context)` 把函数体重绑到本请求的
+  realm。模板里 `globalThis.x = …` 不再跨请求存活，宿主的多个 worker isolate 之间也互不可见。
+- Node 初始化改为真正的 `std::call_once`：`g_node_once` 之前定义了却没有使用，`InitNodeOnce`
+  是裸调用，于是宿主并发起第二个 worker 时 `InitializeNodeWithArgs` 断言
+  `!init_called.exchange(true)` 直接 abort。
+- `CreateEnvironment` 传 `EnvironmentFlags::kNoCreateInspector`：inspector 的 io 线程标志是
+  进程级 once-flag，第二个 Environment 再走 `Agent::Start` 会 abort；模板引擎不需要 inspector。
+- 探针默认建两个 engine 并各渲染一次（`JHP_PROBE_ENGINES` 可调），这样 Windows CI 能覆盖
+  多 isolate；单 engine 的探针永远看不到上面两个进程级单例问题。
 - `jhp_engine_free` 收尾顺序修正：`call`/`context` 两个 `Global` 的 `Reset()` 移进
   `Isolate::Scope` + `Locker` 内，`Isolate::Dispose()` 留在 scope 之外；整条收尾链补了
   `free: …` 阶段的 `JHP_EMBED_TRACE` 点，退出路径的故障从此能细分到具体一步。

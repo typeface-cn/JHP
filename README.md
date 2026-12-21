@@ -305,8 +305,12 @@ pwsh build/windows/build-embed.ps1 -LibNode .cache\libnode\jhp8ts.lib `
 
 要点：
 
-- **一个引擎 = 一个 worker = 一个 V8 isolate**。宿主开几个引擎就是几个 worker，`jhp_engine_exec`
-  可以在任意线程调用（内部串行化）。
+- **一个引擎 = 一个 worker = 一条线程 = 一个 V8 isolate**。宿主开几个引擎就是几个 worker。
+  V8 isolate 是线程亲和的：引擎的创建、每次 `jhp_engine_exec`、销毁都应该落在同一条线程上
+  （FrankenJHP 用 `runtime.LockOSThread()` 做到这点），`jhp_engine_exec` 自己只负责串行化。
+- **每个请求一个 realm**。引擎内部的 `jhp-embed.cjs` 给每次请求新建一个 `vm` 上下文，模板里
+  `globalThis.foo = 1` 只活到本次请求结束；同一个 worker 连续处理两个请求也不会串。宿主的
+  多个 worker 之间天然隔离（各是各的 isolate）。
 - **`jhp-embed.cjs` 必须和 `libjhp.dll` / `libjhp.so` 放一起**（默认 `<appRoot>/dist/jhp-embed.cjs`，
   找不到就退到 `<appRoot>/jhp-embed.cjs`）；库里有 `build/embed.sh` 复制它的那一步。
 - **宿主不要卸载这个库**：`jhp_engine_free` 可以随便调（worker 退役就该调），但

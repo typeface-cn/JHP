@@ -18,35 +18,56 @@ import { rewriteStatements } from './rewrite.js';
 import { tokenize, computeLineStarts, lineOf, columnOf } from './lexer.js';
 import { JhpParseError, buildSnippet } from '../errors.js';
 
-/** Shared V8 context: one per process, holds the JS built-ins. */
-const sharedContext = vm.createContext(Object.create(null));
+/**
+ * Installs the Node globals a template may use directly onto a context: the
+ * JS counterpart of PHP's built-in constants and stream wrappers.
+ */
+function installContextGlobals(target) {
+  Object.assign(target, {
+    console,
+    process,
+    Buffer,
+    URL,
+    URLSearchParams,
+    TextEncoder,
+    TextDecoder,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    setImmediate,
+    clearImmediate,
+    queueMicrotask,
+    structuredClone,
+  });
+  return target;
+}
 
-// Node globals templates are allowed to use directly (the JS counterpart of
-// PHP's built-in constants and stream wrappers).
-Object.assign(sharedContext, {
-  console,
-  process,
-  Buffer,
-  URL,
-  URLSearchParams,
-  TextEncoder,
-  TextDecoder,
-  setTimeout,
-  clearTimeout,
-  setInterval,
-  clearInterval,
-  setImmediate,
-  clearImmediate,
-  queueMicrotask,
-  structuredClone,
-  fetch: typeof fetch === 'function' ? fetch : undefined,
-  AbortController,
-  performance,
-  crypto: globalThis.crypto,
-});
+/**
+ * Creates one template realm.
+ *
+ * A realm per request is what makes `globalThis.foo = 1` behave like PHP's
+ * globals: visible to the rest of that request, gone by the next one. Sharing
+ * one realm across requests (or across workers, now that a host can run several
+ * isolates in one process) leaks state between them, so every Runtime gets its
+ * own.
+ *
+ * @returns {{context: object, global: object}}
+ */
+export function createTemplateContext() {
+  const context = vm.createContext(Object.create(null));
+  installContextGlobals(context);
+  return { context, global: vm.runInContext('globalThis', context) };
+}
 
-/** The `globalThis` of the shared context (fallback for identifier lookup). */
-export const contextGlobal = vm.runInContext('globalThis', sharedContext);
+/** Realm used by callers that do not supply one (CLI, tests, one-shot runs). */
+const defaultEnvironment = createTemplateContext();
+
+/** @deprecated kept for callers that compiled before realms existed. */
+export const defaultContext = defaultEnvironment.context;
+
+/** `globalThis` of the default realm, used for identifier fallback. */
+export const contextGlobal = defaultEnvironment.global;
 
 const SYNC_PREFIX_LINES = 1; // `with (__jhp.scope) {`
 const ASYNC_PREFIX_LINES = 2; // `return (async function () {` + `with (__jhp.scope) {`
@@ -141,6 +162,7 @@ function buildPieces(segments) {
  */
 export function compileSource(source, options = {}) {
   const filename = options.filename || 'template.jhp';
+  const parsingContext = options.context || defaultContext;
   // A leading shebang is a CLI marker, never output. Blank it out while keeping
   // the line numbering intact.
   const hasShebang = source.startsWith('#!');
@@ -197,14 +219,14 @@ export function compileSource(source, options = {}) {
   try {
     fn = vm.compileFunction(syncBody, ['__jhp'], {
       filename,
-      parsingContext: sharedContext,
+      parsingContext,
     });
   } catch (syncError) {
     if (/await is only valid|await is only allowed|Unexpected reserved word/i.test(String(syncError.message))) {
       try {
         fn = vm.compileFunction(asyncBody, ['__jhp'], {
           filename,
-          parsingContext: sharedContext,
+          parsingContext,
         });
         isAsync = true;
       } catch (asyncError) {
@@ -225,6 +247,22 @@ export function compileSource(source, options = {}) {
     segments,
     fn,
     isAsync,
+    /**
+     * Compiles the same body into another realm.
+     *
+     * The cache is process wide, a realm is per request, so the cached `fn`
+     * cannot be reused across requests without dragging its realm along.
+     * Tokenising and code generation are the expensive halves and they stay
+     * cached; this only re-parses the generated body.
+     *
+     * @param {object} [context] realm from createTemplateContext()
+     */
+    bind(context) {
+      return vm.compileFunction(isAsync ? asyncBody : syncBody, ['__jhp'], {
+        filename,
+        parsingContext: context || defaultContext,
+      });
+    },
     mapLine,
     lineStarts,
     /** Maps a V8 stack string back to template locations. */

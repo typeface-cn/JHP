@@ -190,6 +190,33 @@ test('runtime: includes share variables', async () => {
   assert.equal(response.body, 'hi Ada');
 });
 
+test('runtime: every request gets its own realm (globals do not leak)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jhp-realm-'));
+  const file = path.join(dir, 'leak.jhp');
+  fs.writeFileSync(
+    file,
+    '<?js globalThis.counter = (globalThis.counter || 0) + 1; globalThis.seen = globalThis.seen || []; globalThis.seen.push(1); ?><?js= globalThis.counter + ":" + globalThis.seen.length ?>',
+  );
+  const env = { sapi: 'cli', scriptFilename: file, documentRoot: dir };
+  const bodies = [];
+  for (let i = 0; i < 3; i++) {
+    const { response } = await runRequest(config(), env);
+    bodies.push(response.body);
+  }
+  // A shared realm would render 1:1, 2:2, 3:3 — the PHP contract is 1:1 every time.
+  assert.deepEqual(bodies, ['1:1', '1:1', '1:1']);
+});
+
+test('runtime: a global set by one request is gone in the next', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jhp-realm2-'));
+  fs.writeFileSync(path.join(dir, 'setter.jhp'), '<?js globalThis.marker = "set"; js?>');
+  fs.writeFileSync(path.join(dir, 'reader.jhp'), '<?js= typeof globalThis.marker ?>');
+  const base = { sapi: 'cli', documentRoot: dir };
+  await runRequest(config(), { ...base, scriptFilename: path.join(dir, 'setter.jhp') });
+  const { response } = await runRequest(config(), { ...base, scriptFilename: path.join(dir, 'reader.jhp') });
+  assert.equal(response.body, 'undefined');
+});
+
 test('runtime: output buffering helpers work', async () => {
   const { response } = await render('<?js\n ob_start();\n echo "inner";\n $b = ob_get_clean();\n echo "[" + $b + "]";\njs?>');
   assert.equal(response.body, '[inner]');

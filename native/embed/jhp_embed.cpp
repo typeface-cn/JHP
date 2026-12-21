@@ -80,7 +80,7 @@ void Trace(const char* step) {
   std::fflush(stderr);
 }
 
-void InitNodeOnce() {
+void DoInitNode() {
   // argv[0] only: extra switches here would change how the host behaves.
   std::vector<std::string> args;
   args.push_back("jhp");
@@ -117,6 +117,16 @@ void InitNodeOnce() {
   Trace("init: done");
   g_node_bootstrap_ok = true;
 }
+
+/**
+ * Initialises Node and V8 exactly once for the whole process.
+ *
+ * Workers call this concurrently from their own threads when a host starts a
+ * whole pool at once, so this has to be the guarded entry point: Node aborts
+ * with `Assertion !init_called.exchange(true) failed` on the second call, and
+ * that crash happens inside the second worker, far from the cause.
+ */
+void InitNodeOnce() { std::call_once(g_node_once, DoInitNode); }
 
 std::string JsonEscape(const std::string& value) {
   std::string out;
@@ -302,7 +312,14 @@ void StartEngine(jhp_engine* engine) {
     return;
   }
   Trace("engine: CreateEnvironment");
-  engine->env = node::CreateEnvironment(engine->isolate_data, context, args, exec_args);
+  // kNoCreateInspector: one InspectorAgent per process is all Node allows
+  // (its io thread flag is a process-wide once-flag), so every environment
+  // after the first aborts inside Agent::Start if the inspector is requested.
+  // A template engine has nothing to debug over the inspector anyway.
+  engine->env = node::CreateEnvironment(
+      engine->isolate_data, context, args, exec_args,
+      static_cast<node::EnvironmentFlags::Flags>(
+          node::EnvironmentFlags::kNoCreateInspector));
   if (engine->env == nullptr) {
     engine->last_error = "node::CreateEnvironment failed";
     return;

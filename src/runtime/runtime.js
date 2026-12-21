@@ -11,7 +11,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-import { TemplateCache, resolveTemplatePath, compileSource, compileInline, contextGlobal } from '../compiler/compiler.js';
+import {
+  TemplateCache,
+  resolveTemplatePath,
+  compileSource,
+  compileInline,
+  createTemplateContext,
+} from '../compiler/compiler.js';
 import {
   E,
   parseErrorReporting,
@@ -62,6 +68,12 @@ export class Runtime {
         enabled: iniParseBool(config.get('opcache.enable')),
         validateTimestamps: iniParseBool(config.get('opcache.validate_timestamps')),
       });
+
+    // One realm per request: globals a template creates stay in this request.
+    const realm = createTemplateContext();
+    this.context = realm.context;
+    this.contextGlobal = realm.global;
+    this.boundTemplates = new Map();
 
     this.functions = new Map();
     this.constants = new Map();
@@ -239,7 +251,7 @@ export class Runtime {
         const fn = rt.functions.get(key);
         if (fn !== undefined) return fn;
         if (rt.constants.has(key)) return rt.constants.get(key);
-        return contextGlobal[key];
+        return rt.contextGlobal[key];
       },
       set(target, key, value) {
         if (typeof key === 'symbol') return true;
@@ -296,12 +308,28 @@ export class Runtime {
     return this.runCompiled(compiled);
   }
 
+  /**
+   * Returns the template function bound to this request's realm.
+   *
+   * The compiled cache is shared by the whole process; the realm is not. Binding
+   * per request keeps `globalThis` isolated between requests and between the
+   * worker threads of a host that embeds several isolates.
+   */
+  templateFunction(compiled) {
+    let fn = this.boundTemplates.get(compiled);
+    if (fn === undefined) {
+      fn = typeof compiled.bind === 'function' ? compiled.bind(this.context) : compiled.fn;
+      this.boundTemplates.set(compiled, fn);
+    }
+    return fn;
+  }
+
   async runCompiled(compiled) {
     const prevTemplate = this.currentTemplate;
     this.currentTemplate = compiled;
     this.templateStack.push(compiled.filename);
     try {
-      let result = compiled.fn(this);
+      let result = this.templateFunction(compiled)(this);
       if (result && typeof result.then === 'function') result = await result;
       return result;
     } catch (error) {

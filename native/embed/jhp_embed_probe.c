@@ -186,14 +186,16 @@ int main(int argc, char** argv) {
            "\"values\":{\"display_errors\":\"1\"}}",
            root_json, app_root_json, bundle_json);
 
-  stage(3, "jhp_engine_new (starts Node, V8 and the isolate)");
-  char error[1024] = {0};
-  jhp_engine* engine = engine_new(options, error, sizeof(error));
-  if (engine == NULL) {
-    fprintf(stderr, "jhp_engine_new: %s\n", error);
-    return 1;
-  }
-  printf("engine: ready\n");
+  /*
+   * Two engines by default: the second one is what catches the process-wide
+   * once-only initialisation inside Node (node::InitializeNodeWithArgs and the
+   * inspector agent both abort on a second call), which single-engine probes
+   * and single-engine hosts never see. JHP_PROBE_ENGINES overrides the count.
+   */
+  int engines = 2;
+  const char* engines_env = getenv("JHP_PROBE_ENGINES");
+  if (engines_env != NULL && atoi(engines_env) > 0) engines = atoi(engines_env);
+  if (engines > 8) engines = 8;
 
   char script_json[2048];
   char request[6144];
@@ -205,22 +207,36 @@ int main(int argc, char** argv) {
            "\"serverSoftware\":\"frankenjhp/0.1.2\",\"body\":\"\"}",
            script_json);
 
-  stage(4, "jhp_engine_exec (renders index.jhp)");
-  jhp_result result;
-  int code = engine_exec(engine, request, &result);
-  if (code != 0) {
-    fprintf(stderr, "jhp_engine_exec: %s\n", result.error ? result.error : "unknown");
+  jhp_engine* pool[8] = {0};
+  int built = 0;
+  for (int i = 0; i < engines; i++) {
+    char error[1024] = {0};
+    stage(3, "jhp_engine_new (starts Node, V8 and the isolate)");
+    jhp_engine* engine = engine_new(options, error, sizeof(error));
+    if (engine == NULL) {
+      fprintf(stderr, "jhp_engine_new #%d: %s\n", i + 1, error);
+      for (int j = 0; j < built; j++) engine_free(pool[j]);
+      return 1;
+    }
+    pool[built++] = engine;
+    printf("engine %d: ready\n", i + 1);
+
+    stage(4, "jhp_engine_exec (renders index.jhp)");
+    jhp_result result;
+    if (engine_exec(engine, request, &result) != 0) {
+      fprintf(stderr, "jhp_engine_exec #%d: %s\n", i + 1,
+              result.error ? result.error : "unknown");
+      result_free(&result);
+      for (int j = 0; j < built; j++) engine_free(pool[j]);
+      return 1;
+    }
+    printf("engine %d: status %d\n", i + 1, result.status);
+    if (i == 0) printf("payload head: %.160s\n", result.body ? result.body : "(null)");
     result_free(&result);
-    engine_free(engine);
-    return 1;
   }
 
-  printf("status: %d\n", result.status);
-  printf("payload head: %.160s\n", result.body ? result.body : "(null)");
-  result_free(&result);
-
   stage(5, "shutting the engine down");
-  engine_free(engine);
+  for (int i = 0; i < built; i++) engine_free(pool[i]);
   probe_close(handle);
   printf("probe: ok\n");
   return 0;
