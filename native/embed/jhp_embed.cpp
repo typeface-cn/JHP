@@ -39,6 +39,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -66,6 +68,18 @@ bool g_node_bootstrap_ok = false;
 
 const char* const kBundleName = "jhp-embed.cjs";
 
+/**
+ * Set JHP_EMBED_TRACE=1 to see which step the host reached. A run that dies
+ * without printing the next line died *inside* that step, which is the only way
+ * to tell "Node refused to start" from "V8 faulted on Windows" in a CI log.
+ */
+void Trace(const char* step) {
+  static const bool enabled = std::getenv("JHP_EMBED_TRACE") != nullptr;
+  if (!enabled) return;
+  std::fprintf(stderr, "[jhp-embed] %s\n", step);
+  std::fflush(stderr);
+}
+
 void InitNodeOnce() {
   // argv[0] only: extra switches here would change how the host behaves.
   std::vector<std::string> args;
@@ -82,19 +96,25 @@ void InitNodeOnce() {
   const InitFlags flags = static_cast<InitFlags>(
       InitFlags::kNoDefaultSignalHandling | InitFlags::kNoInitializeV8 |
       InitFlags::kNoInitializeNodeV8Platform);
+  Trace("init: InitializeOncePerProcess");
   // Node 18 hands back a unique_ptr, Node 20+ a shared_ptr — `auto` plus `->`
   // works for both, so this does not need a version branch.
   auto init = node::InitializeOncePerProcess(args, flags);
+  Trace("init: InitializeOncePerProcess returned");
   const bool early = init->early_return();
   if (early) {
     g_node_bootstrap_error = "node refused to start";
     return;
   }
 
+  Trace("init: MultiIsolatePlatform::Create");
   std::unique_ptr<node::MultiIsolatePlatform> platform = node::MultiIsolatePlatform::Create(4);
   g_platform = platform.release();
+  Trace("init: V8::InitializePlatform");
   v8::V8::InitializePlatform(g_platform);
+  Trace("init: V8::Initialize");
   v8::V8::Initialize();
+  Trace("init: done");
   g_node_bootstrap_ok = true;
 }
 
@@ -244,13 +264,16 @@ void StartEngine(jhp_engine* engine) {
     return;
   }
 
+  Trace("engine: uv_loop_init");
   if (uv_loop_init(&engine->loop) != 0) {
     engine->last_error = "uv_loop_init failed";
     return;
   }
   engine->loop_ready = true;
 
+  Trace("engine: ArrayBufferAllocator::Create");
   std::unique_ptr<node::ArrayBufferAllocator> allocator = node::ArrayBufferAllocator::Create();
+  Trace("engine: NewIsolate");
   engine->isolate = node::NewIsolate(std::move(allocator), &engine->loop, g_platform);
   if (engine->isolate == nullptr) {
     engine->last_error = "node::NewIsolate failed";
@@ -271,12 +294,14 @@ void StartEngine(jhp_engine* engine) {
 
   // Node 18, 20 and 22 all take an IsolateData here; only the 19/20 dev window
   // had an isolate+loop overload, and it is gone again in 22.
+  Trace("engine: CreateIsolateData");
   engine->isolate_data =
       node::CreateIsolateData(engine->isolate, &engine->loop, g_platform);
   if (engine->isolate_data == nullptr) {
     engine->last_error = "node::CreateIsolateData failed";
     return;
   }
+  Trace("engine: CreateEnvironment");
   engine->env = node::CreateEnvironment(engine->isolate_data, context, args, exec_args);
   if (engine->env == nullptr) {
     engine->last_error = "node::CreateEnvironment failed";
@@ -287,7 +312,9 @@ void StartEngine(jhp_engine* engine) {
 
   const std::string bundle_abs = AbsolutePath(engine->bundle);
   const std::string script = BootstrapScript(bundle_abs);
+  Trace("engine: LoadEnvironment(bundle)");
   v8::MaybeLocal<v8::Value> loaded = node::LoadEnvironment(engine->env, script.c_str());
+  Trace("engine: bundle evaluated");
   if (loaded.IsEmpty()) {
     engine->last_error = "loading " + engine->bundle + " failed";
     return;
@@ -302,6 +329,7 @@ void StartEngine(jhp_engine* engine) {
   }
 
   engine->ready = true;
+  Trace("engine: ready");
 }
 
 /** Drives the isolate until `state` settles. */

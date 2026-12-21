@@ -236,11 +236,41 @@ jobs:
           $exe = Join-Path $env:TEMP "jhp-embed-probe.exe"
           cl /nologo /O2 /MD /I native\embed "/Fe:$exe" native\embed\jhp_embed_probe.c
           if ($LASTEXITCODE -ne 0) { throw "probe build failed" }
+
+          # Crash codes come back as negative int32 here (0xC0000005 is -1073741819),
+          # which is unreadable in a log.
+          function Format-Code([int]$code) {
+            if ($code -lt 0) { return "0x" + ([int64]$code -band [int64]4294967295).ToString("X8") }
+            return "$code"
+          }
+
           $root = (Resolve-Path examples\www).Path
           $bundle = (Resolve-Path dist\win64\jhp-embed.cjs).Path
           $lib = (Resolve-Path dist\win64\libjhp.dll).Path
-          $out = & $exe $root $bundle $lib (Split-Path $lib -Parent) 2>&1 | Out-String
+          $appRoot = (Split-Path $lib -Parent)
+
+          # 1) Load only: proves the DLL and its dependencies resolve, without
+          #    starting Node. Separating this from the full run is what tells
+          #    "cannot load" apart from "loaded, then faulted in V8".
+          $env:JHP_PROBE_LOAD_ONLY = "1"
+          $loadOut = & $exe $root $bundle $lib $appRoot 2>&1 | Out-String
+          $loadCode = $LASTEXITCODE
+          Remove-Item Env:\JHP_PROBE_LOAD_ONLY
+          Write-Host "=== load-only (exit $(Format-Code $loadCode)) ==="
+          Write-Host $loadOut
+          if ($loadCode -ne 0) {
+            throw "the probe could not load libjhp.dll (exit $(Format-Code $loadCode)) — see the output above"
+          }
+
+          # 2) Full run with the library's own stage trace on.
+          $env:JHP_EMBED_TRACE = "1"
+          $out = & $exe $root $bundle $lib $appRoot 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host "=== full run (exit $(Format-Code $code)) ==="
           Write-Host $out
+          if ($code -ne 0) {
+            throw "the probe exited with $(Format-Code $code) — the last [jhp-embed] line says which step faulted"
+          }
           if ($out -notmatch "status: 200") {
             Get-ChildItem dist\win64 -File | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
             throw "the embedded engine did not render (see output above)"

@@ -309,6 +309,11 @@ pwsh build/windows/build-embed.ps1 -LibNode .cache\libnode\jhp8ts.lib `
   可以在任意线程调用（内部串行化）。
 - **`jhp-embed.cjs` 必须和 `libjhp.dll` / `libjhp.so` 放一起**（默认 `<appRoot>/dist/jhp-embed.cjs`，
   找不到就退到 `<appRoot>/jhp-embed.cjs`）；库里有 `build/embed.sh` 复制它的那一步。
+- **出问题先看探针**：`native/embed/jhp_embed_probe.c` 是同一套调用的最小 C 版，
+  每步打印 `stage N:` 并强制 flush；设 `JHP_PROBE_LOAD_ONLY=1` 只验「库能不能加载 +
+  符号齐不齐」，设 `JHP_EMBED_TRACE=1` 让库自己打印 `[jhp-embed] init: ...` /
+  `engine: ...` 阶段行。Windows 上还装了未处理异常过滤器，崩溃会打出
+  `crash: exception 0xC0000005 at stage N`——不会静默退出。
 - **失败不杀宿主**：bundle 缺失、模板编译失败都只让 `jhp_engine_new` 返回 `NULL` 或
   `jhp_engine_exec` 返回非 0 并写 `out.error`，宿主进程照常活着（这条在 0.1.8 起是有测试的）。
 - **`SAPI` 是 `embed`**，`SERVER_SOFTWARE` 由宿主通过 `serverSoftware` 字段给（FrankenJHP 报

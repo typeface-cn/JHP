@@ -7,6 +7,14 @@
  *   cl  native\embed\jhp_embed_probe.c /I native\embed
  *   LD_LIBRARY_PATH=/path/to/libnode:/path/to/libjhp ./probe <root> [bundle]
  *   probe.exe <root> <bundle> <libjhp.dll> <appRoot>
+ *
+ * Every step prints "stage N:" and flushes, and Windows installs an unhandled
+ * exception filter that reports the stage it died on — a silent exit tells you
+ * nothing, and this is the only way to tell "the DLL would not load" from "the
+ * engine crashed while starting V8" in a CI log.
+ *
+ * Set JHP_PROBE_LOAD_ONLY=1 to stop after the library is loaded and the entry
+ * points are resolved.
  */
 
 #include <stdio.h>
@@ -16,14 +24,27 @@
 #ifdef _WIN32
 #  include <windows.h>
 #  include <stdint.h>
+
+static volatile LONG g_stage = 0;
+
+static LONG WINAPI probe_on_crash(EXCEPTION_POINTERS* info) {
+  const unsigned long code = (info != NULL && info->ExceptionRecord != NULL)
+                                 ? (unsigned long)info->ExceptionRecord->ExceptionCode
+                                 : 0UL;
+  fprintf(stderr, "\ncrash: exception 0x%08lX at stage %ld\n", code, (long)g_stage);
+  fflush(stderr);
+  /* Terminate here; do not wait for the Windows Error Reporting dialog. */
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+
 typedef HMODULE probe_lib;
 static probe_lib probe_open(const char* path, char* err, size_t n) {
   HMODULE handle = LoadLibraryA(path);
   if (handle == NULL) {
     const unsigned long plain = (unsigned long)GetLastError();
-    // Error 126 means a *dependency* is missing, not the file itself. Retry with
-    // the library's own directory as the search base, so jhp8ts.dll is found
-    // beside libjhp.dll even when that directory is not on PATH.
+    /* Error 126 means a *dependency* is missing, not the file itself. Retry with
+     * the library's own directory as the search base, so jhp8ts.dll is found
+     * beside libjhp.dll even when that directory is not on PATH. */
     handle = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (handle == NULL) {
       snprintf(err, n,
@@ -37,11 +58,14 @@ static probe_lib probe_open(const char* path, char* err, size_t n) {
 }
 static void probe_close(probe_lib handle) { FreeLibrary(handle); }
 static void* probe_sym(probe_lib handle, const char* name) {
-  // Two hops: MSVC warns when a function pointer is cast straight to void*.
+  /* Two hops: MSVC warns when a function pointer is cast straight to void*. */
   return (void*)(uintptr_t)GetProcAddress(handle, name);
 }
 #else
 #  include <dlfcn.h>
+
+static volatile int g_stage = 0;
+
 typedef void* probe_lib;
 static probe_lib probe_open(const char* path, char* err, size_t n) {
   void* handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
@@ -72,26 +96,44 @@ static void json_escape(const char* in, char* out, size_t n) {
   out[j] = '\0';
 }
 
+static void stage(int number, const char* what) {
+  g_stage = number;
+  printf("stage %d: %s\n", number, what);
+  fflush(stdout);
+}
+
 int main(int argc, char** argv) {
+  /* Unbuffered, so anything printed before a crash still reaches the log. */
+  setvbuf(stdout, NULL, _IONBF, 0);
+  setvbuf(stderr, NULL, _IONBF, 0);
+#ifdef _WIN32
+  SetUnhandledExceptionFilter(probe_on_crash);
+#endif
+
   if (argc < 2) {
-    fprintf(stderr, "usage: %s <document root> [bundle] [library]\n", argv[0]);
+    fprintf(stderr, "usage: %s <document root> [bundle] [library] [appRoot]\n", argv[0]);
     return 2;
   }
+
   const char* root = argv[1];
   const char* bundle = argc > 2 ? argv[2] : "dist/jhp-embed.cjs";
+  const char* app_root = argc > 4 ? argv[4] : argv[1];
 #ifdef _WIN32
   const char* library_path = argc > 3 ? argv[3] : "libjhp.dll";
 #else
   const char* library_path = argc > 3 ? argv[3] : "libjhp.so";
 #endif
 
+  stage(1, "loading the library");
   char load_error[1024] = {0};
   probe_lib handle = probe_open(library_path, load_error, sizeof(load_error));
   if (handle == NULL) {
     fprintf(stderr, "%s\n", load_error);
     return 1;
   }
+  printf("library path: %s\n", library_path);
 
+  stage(2, "resolving the six entry points");
   new_fn engine_new = (new_fn)probe_sym(handle, "jhp_engine_new");
   exec_fn engine_exec = (exec_fn)probe_sym(handle, "jhp_engine_exec");
   free_engine_fn engine_free = (free_engine_fn)probe_sym(handle, "jhp_engine_free");
@@ -103,18 +145,25 @@ int main(int argc, char** argv) {
   }
   printf("library: %s\n", version());
 
+  if (getenv("JHP_PROBE_LOAD_ONLY") != NULL) {
+    printf("probe: load-only ok\n");
+    probe_close(handle);
+    return 0;
+  }
+
   char root_json[2048];
   char app_root_json[2048];
   char bundle_json[2048];
   char options[8192];
   json_escape(root, root_json, sizeof(root_json));
-  json_escape(argc > 4 ? argv[4] : root, app_root_json, sizeof(app_root_json));
+  json_escape(app_root, app_root_json, sizeof(app_root_json));
   json_escape(bundle, bundle_json, sizeof(bundle_json));
   snprintf(options, sizeof(options),
            "{\"root\":\"%s\",\"appRoot\":\"%s\",\"bundle\":\"%s\","
            "\"values\":{\"display_errors\":\"1\"}}",
            root_json, app_root_json, bundle_json);
 
+  stage(3, "jhp_engine_new (starts Node, V8 and the isolate)");
   char error[1024] = {0};
   jhp_engine* engine = engine_new(options, error, sizeof(error));
   if (engine == NULL) {
@@ -130,9 +179,10 @@ int main(int argc, char** argv) {
            "{\"method\":\"GET\",\"uri\":\"/?name=Probe\",\"query\":\"name=Probe\","
            "\"scriptFilename\":\"%s/index.jhp\",\"scriptName\":\"/index.jhp\","
            "\"headers\":{\"host\":\"localhost\"},\"protocol\":\"HTTP/1.1\","
-           "\"serverSoftware\":\"frankenjhp/0.1.0\",\"body\":\"\"}",
+           "\"serverSoftware\":\"frankenjhp/0.1.2\",\"body\":\"\"}",
            script_json);
 
+  stage(4, "jhp_engine_exec (renders index.jhp)");
   jhp_result result;
   int code = engine_exec(engine, request, &result);
   if (code != 0) {
@@ -145,6 +195,8 @@ int main(int argc, char** argv) {
   printf("status: %d\n", result.status);
   printf("payload head: %.160s\n", result.body ? result.body : "(null)");
   result_free(&result);
+
+  stage(5, "shutting the engine down");
   engine_free(engine);
   probe_close(handle);
   printf("probe: ok\n");
