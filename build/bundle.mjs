@@ -24,6 +24,8 @@ const result = await esbuild.build({
   absWorkingDir: ROOT,
   entryPoints: {
     'jhp-runtime': 'build/entries/host.mjs',
+    // Loaded by a host through libnode (FrankenJHP): init() + handle().
+    'jhp-embed': 'build/entries/embed.mjs',
   },
   outdir: OUT,
   outExtension: { '.js': '.cjs' },

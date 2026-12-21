@@ -88,6 +88,44 @@ async function freePort() {
   return port;
 }
 
+/* ---------------------------------------------------------------------- embed */
+
+test('embed: init() and handle() render a request without a host process', async () => {
+  const embed = await import('../build/entries/embed.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jhp-embed-'));
+  fs.writeFileSync(path.join(root, 'index.jhp'), '<h1>Hello, <?js= $_GET.name js?></h1>');
+
+  const info = JSON.parse(embed.init(JSON.stringify({ root })));
+  assert.equal(info.root, root);
+
+  const out = JSON.parse(
+    await embed.handle(
+      JSON.stringify({
+        method: 'GET',
+        uri: '/index.jhp?name=Embed',
+        query: 'name=Embed',
+        scriptFilename: path.join(root, 'index.jhp'),
+        scriptName: '/index.jhp',
+        serverSoftware: 'frankenjhp/0.1.0',
+      }),
+    ),
+  );
+  assert.equal(out.status, 200);
+  assert.match(Buffer.from(out.body, 'base64').toString('utf8'), /Hello, Embed/);
+  assert.match(out.headers, /X-Powered-By: JHP\//);
+});
+
+test('embed: init() is idempotent and reports the engine version', async () => {
+  const embed = await import('../build/entries/embed.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jhp-embed-'));
+  fs.writeFileSync(path.join(root, 'index.jhp'), 'ok');
+  const first = JSON.parse(embed.init(JSON.stringify({ root })));
+  const second = JSON.parse(embed.init(JSON.stringify({ root })));
+  assert.deepEqual(second, first);
+  assert.match(first.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(typeof first.versionId, 'number');
+});
+
 /* ------------------------------------------------------------------ compiler */
 
 test('compiler: renders text, code and echo tags', async () => {

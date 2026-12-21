@@ -179,6 +179,17 @@ jobs:
             .cache/libnode/jhp8ts.lib
           key: jhp8ts-${{ steps.nodever.outputs.version }}-win64-v1
 
+      - name: Build the embeddable library (libjhp.dll)
+        shell: pwsh
+        # Same libnode as jhp8ts.dll, so the install still carries one runtime.
+        # A host (FrankenJHP) dlopen()s this and calls jhp_engine_new/_exec.
+        run: |
+          ./build/windows/build-embed.ps1 `
+            -LibNode .cache/libnode/jhp8ts.lib `
+            -Include .cache/node-headers/include/node `
+            -Out dist/win64
+          if (-not (Test-Path dist/win64/libjhp.dll)) { throw "libjhp.dll was not produced" }
+
       - name: Build distribution
         shell: pwsh
         run: |
@@ -213,6 +224,8 @@ jobs:
             dist/win64/jhp-cgi.exe
             dist/win64/jhpdbg.exe
             dist/win64/jhp-win.exe
+            dist/win64/libjhp.dll
+            dist/win64/jhp-embed.cjs
             dist/win64/jhp-fpm.exe
             dist/win64/jhp8ts.dll
             dist/win64/jhp-runtime.cjs

@@ -166,7 +166,7 @@ NAPI_MODULE_INIT() {
 }
 ```
 
-## 5. 四种运行方式
+## 5. 五种运行方式
 
 ### CLI
 
@@ -267,6 +267,51 @@ JHPBodyLimit 16M
 
 指令：`JHPFpmListen`（`host:port` 或 `unix:/path`）、`JHPDocRoot`（覆盖 `DOCUMENT_ROOT`）、`JHPBodyLimit`（请求体上限，支持 `16M` 写法）、`JHPEmbedded On|Off`（进程内引擎，首次请求时懒启动）。
 
+### 嵌入模式（`libjhp`）
+
+宿主进程自己 `dlopen` 这个库，把 JHP 当**线程**跑在自己里面 —— 不起子进程，也不走 FastCGI。
+FrankenJHP（Caddy + cgo）就是这么用的；任何 C/C++/Go/Rust 服务同理：
+
+```c
+#include "jhp_embed.h"   /* native/embed/jhp_embed.h */
+
+char err[1024];
+jhp_engine *engine = jhp_engine_new(
+    "{\"root\": \"/srv/site\", \"appRoot\": \"/opt/jhp\"}", err, sizeof err);
+if (!engine) { fprintf(stderr, "%s\n", err); return 1; }
+
+jhp_result out;
+if (jhp_engine_exec(engine, request_json, &out) == 0) {
+    write(status, headers, body);
+    jhp_result_free(&out);
+}
+jhp_engine_free(engine);
+```
+
+构建：
+
+```bash
+# Linux / macOS —— 需要一份 --shared 编出来的 libnode 及其头文件
+NODE_PREFIX=/opt/node-shared build/embed.sh        # → build/embed/libjhp.so
+# 或者显式指定
+NODE_INCLUDE=/opt/node-shared/include/node NODE_LIB=/opt/node-shared/lib build/embed.sh
+
+# Windows —— MSVC，链的是 jhp8ts.lib，所以安装包里只有一个 libnode
+pwsh build/windows/build-embed.ps1 -LibNode .cache\libnode\jhp8ts.lib `
+     -Include .cache\node-headers\include\node -Out dist\win64
+```
+
+要点：
+
+- **一个引擎 = 一个 worker = 一个 V8 isolate**。宿主开几个引擎就是几个 worker，`jhp_engine_exec`
+  可以在任意线程调用（内部串行化）。
+- **`jhp-embed.cjs` 必须和 `libjhp.dll` / `libjhp.so` 放一起**（默认 `<appRoot>/dist/jhp-embed.cjs`，
+  找不到就退到 `<appRoot>/jhp-embed.cjs`）；库里有 `build/embed.sh` 复制它的那一步。
+- **失败不杀宿主**：bundle 缺失、模板编译失败都只让 `jhp_engine_new` 返回 `NULL` 或
+  `jhp_engine_exec` 返回非 0 并写 `out.error`，宿主进程照常活着（这条在 0.1.8 起是有测试的）。
+- **`SAPI` 是 `embed`**，`SERVER_SOFTWARE` 由宿主通过 `serverSoftware` 字段给（FrankenJHP 报
+  `frankenjhp/<ver>`），`X-Powered-By` 报 `JHP/<ver>`。
+
 ## 6. 配置文件
 
 `jhp.ini` 兼容 PHP 的 ini 语法，分区（`[Date]`、`[Session]`）只是装饰，`[jhp_fpm]` 才会加前缀：
@@ -317,12 +362,15 @@ jhp/
 │   ├── ext/loader.js       扩展发现与加载（JS 与 N-API 原生）
 │   └── config/ini.js       ini 解析
 ├── build/
-│   ├── bundle.mjs          esbuild → dist/jhp-runtime.cjs（唯一引擎产物）
+│   ├── bundle.mjs          esbuild → dist/jhp-runtime.cjs + dist/jhp-embed.cjs
 │   ├── entries/host.mjs    按 JHP_SAPI 分发的统一入口
+│   ├── entries/embed.mjs   嵌入入口：init()/handle()（libjhp 调的两个函数）
+│   ├── embed.sh            Linux/macOS 出 libjhp.so（NODE_PREFIX/NODE_INCLUDE/NODE_LIB）
 │   └── windows/            get-libnode / build-frontends / build-apache-module /
-│                           build-native-ext / build.ps1
+│                           build-native-ext / build-embed.ps1 / build.ps1
 ├── native/
 │   ├── frontend/           jhp_frontend.cpp —— 5 个前端 exe 的唯一源码
+│   ├── embed/              jhp_embed.cpp/.h —— libjhp 的 C ABI（dlopen）+ 探针
 │   └── apache/             jhp_engine_host.cpp —— 进程内引擎（JHPEmbedded）
 ├── sapi/apache/            mod_jhp.c + build.sh + jhp.conf
 ├── ext/                    JS 与原生扩展（apcu = N-API）
@@ -363,6 +411,8 @@ jhp-0.1.8-win64.zip
 ├── jhp-fpm.exe              FastCGI 进程管理器（nginx 后面）
 ├── jhp8ts.dll               运行时：V8 + Node + N-API ≈ 70 MB（就是 php7.dll 的位置）
 ├── jhp-runtime.cjs          引擎本体，esbuild 打成的单文件 ≈ 220 KB
+├── libjhp.dll               可 dlopen 的嵌入库（宿主进程内跑 JHP，如 FrankenJHP）
+├── jhp-embed.cjs            嵌入库用的引擎包（`init`/`handle` 两个入口）
 ├── jhp8apache2_4.dll        Apache httpd 2.4 模块（就是 php8apache2_4.dll 的位置）
 ├── mod_jhp.conf             Apache 片段（LoadModule + JHPEmbedded On）
 ├── jhp.ini
@@ -388,6 +438,7 @@ jhp-0.1.8-win64.zip
 | `php-fpm` | `jhp-fpm.exe` | FastCGI |
 | `php8apache2_4.dll` | `jhp8apache2_4.dll` | Apache 模块，两种模式 |
 | `php_apcu.dll` | `ext/apcu/jhp_apcu.dll` | 原生扩展，链的是 `jhp8ts.lib` 而非 `node.lib` |
+| `libphp.so`（嵌入式 SAPI） | `libjhp.dll` / `libjhp.so` | 被宿主 `dlopen` 的库，导出 `jhp_engine_*`；和 `jhp8ts.dll` 链同一个 libnode，不重复带运行时 |
 
 五个前端 exe 是**同一份源码** `native/frontend/jhp_frontend.cpp` 用 `-DJHP_SAPI_NAME="cli|cgi|dbg|fpm|win"` 编五次得到的，所以每个都只有几十到一百多 KB；所有实际逻辑都在 `jhp-runtime.cjs` 里。启动时它们把 argv 重写成 `[exe, <exe目录>/jhp-runtime.cjs, …用户参数]`，设好 `JHP_SAPI` 与 `JHP_ROOT`，再把控制权交给 `node::Start`。
 

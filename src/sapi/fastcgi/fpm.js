@@ -131,7 +131,9 @@ function paramsToEnv(params, config, sapiName = 'fpm') {
     pathInfo: params.PATH_INFO || '',
     documentRoot,
     https: params.HTTPS === 'on' || params.HTTPS === '1',
-    serverSoftware: `JHP/${JHP_VERSION}`,
+    // The front-end decides what to advertise (FrankenJHP sends
+    // `frankenjhp/0.1.0`, nginx setups keep JHP's own string).
+    serverSoftware: params.SERVER_SOFTWARE || `JHP/${JHP_VERSION}`,
     body: Buffer.alloc(0),
   };
 }
