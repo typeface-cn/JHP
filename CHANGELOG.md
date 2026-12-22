@@ -1,5 +1,22 @@
 # 变更记录
 
+## 未发布
+
+- Node 基线升到 **v26**（当前 LTS 线，2026-12 时点最新正式版为 26.15.1）。`package.json` 的
+  `engines.node` 从 `>=20` 改为 `>=26`，Windows workflow 的 `NODE_VERSION` 从 `'22'` 改为
+  `'26'`。libnode 是由 runner 上的 node 版本编出来的（`get-libnode.ps1` 读
+  `process.versions.node`），所以 `jhp8ts.dll` 随之变成 Node 26 运行时；缓存 key 里带版本号，
+  升版本会自动重建而不是复用旧的 22。
+- 与 26 的兼容性已实测：60 项单测在 26.15.1 下全过；`build/bundle.mjs` 正常出两个 bundle；
+  `-v` / `-l` / `-r` 与内建服务器、FPM 用例照旧；`native/embed/jhp_embed.cpp` 用 Node 26 的
+  `include/node` 做 `-fsyntax-only` 通过（`ProcessInitializationFlags`、
+  `MultiIsolatePlatform`、`EnvironmentFlags::kNoCreateInspector` 都还在）；
+  `ext/apcu/build.sh` 以 `NAPI_VERSION=8` 编译通过（Node 26 的 N-API 最高到 10，向下兼容 8）。
+- 文档按新基线更新：README 的「要求」、Windows 本地构建前置（Node 26 的 `vcbuild.bat` 先找
+  VS2026、找不到回退 VS2022，所以 `windows-2022` 镜像仍可用）、headers 下载 URL 写死到
+  `v26.15.1`；顺带把「`node tests/run.mjs`（29 项）」纠正为实际的 60 项，缓存 key 的
+  `win64-v1` 纠正为代码里的 `win64-v2`。
+
 ## 0.1.9
 
 - 修 Windows 上「渲染成功、进程退出崩」：`jhp8ts.dll` 里的 Node/V8 注册了 C++ 静态析构与

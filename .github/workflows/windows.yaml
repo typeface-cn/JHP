@@ -27,7 +27,10 @@ permissions:
   contents: write
 
 env:
-  NODE_VERSION: '22'
+  # Newest released Node (v26 is the current LTS line). Both jobs and the
+  # libnode built from sources follow this, so jhp8ts.dll is always the latest
+  # runtime; the cache key carries the resolved version, so a bump rebuilds it.
+  NODE_VERSION: '26'
   APACHE_URL: ${{ github.event.inputs.apache_url }}
 
 jobs:
@@ -84,10 +87,11 @@ jobs:
   windows:
     name: Build (Windows x64)
     needs: test
-    # Node 22's vcbuild.bat probes vswhere for Visual Studio [17.6, 18.0), i.e.
-    # VS2022; `windows-latest` now ships the VS2026 image, so pin the image that
-    # matches the toolset we compile Node with. Apache Lounge's VS17 packages
-    # (also v143) then match the module exactly.
+    # Node 26's vcbuild.bat probes vswhere for VS2026 ([18.0, 19.0)) first and
+    # falls back to VS2022 ([17.6, 18.0)). `windows-2022` ships the latter, which
+    # is also the toolset Apache Lounge's v143 packages are built with, so pinning
+    # this image keeps the module and the runtime on the same toolchain instead of
+    # drifting with `windows-latest`.
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4

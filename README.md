@@ -47,7 +47,7 @@ node bin/jhp -S 127.0.0.1:8000 -t examples/www
 # 打开 http://127.0.0.1:8000/
 ```
 
-要求：Node.js ≥ 20。项目零运行时依赖，不需要 `npm install`。
+要求：Node.js ≥ 26（当前 LTS 线，CI 只在这条线上验证）。项目零运行时依赖，不需要 `npm install`。
 
 ```bash
 npm test        # 29 个用例：编译器 / 运行时 / 标准库 / 扩展 / CLI / 服务器 / FastCGI
@@ -490,7 +490,7 @@ vcbuild.bat release dll nosign x64     # → out\Release\libnode.dll + libnode.l
 
 ### 本地构建
 
-前置：Windows x64、Node.js 22、Visual Studio 2022（含 C++ 桌面开发）、Python 3、PowerShell 7。Node 22 的 `vcbuild.bat` 只认 VS2022（`vswhere -version "[17.6,18.0)"`），所以 CI 固定在 `windows-2022` 镜像上，而不是已经换成 VS2026 的 `windows-latest`。全程在 “Developer PowerShell for VS 2022” 里执行，或者先跑 `ilammy/msvc-dev-cmd`。
+前置：Windows x64、Node.js 26、Visual Studio 2022（含 C++ 桌面开发）、Python 3、PowerShell 7。Node 26 的 `vcbuild.bat` 先找 VS2026（`vswhere -version "[18.0,19.0)"`），找不到才回退 VS2022（`"[17.6,18.0)"`），所以 `windows-2022` 镜像仍然够用，CI 也就固定在它上面，不必跟着 `windows-latest` 的 VS2026 一起漂。全程在 “Developer PowerShell for VS 2022” 里执行，或者先跑 `ilammy/msvc-dev-cmd`。
 
 ```powershell
 # 1. Apache 头文件与导入库（Apache Lounge win64 包，含 include\ 与 lib\）
@@ -498,7 +498,7 @@ pwsh build/windows/get-apache.ps1 -Destination .cache/apache
 
 # 2. Node 头文件：官方 win-x64 zip 里没有 include\，要下 headers 包
 #    （node-gyp 在 Windows 上用的也是这个，约 10 MB）
-curl.exe -fL -o .cache/node/headers.tar.gz https://nodejs.org/dist/v22.x.x/node-v22.x.x-headers.tar.gz
+curl.exe -fL -o .cache/node/headers.tar.gz https://nodejs.org/dist/v26.15.1/node-v26.15.1-headers.tar.gz
 tar -xzf .cache/node/headers.tar.gz -C .cache/node
 #    → .cache/node/include/node/{node.h, node_api.h, v8.h, …}
 #    不想手动做也行：build.ps1 发现缺 node.h 会自动下这个包。
@@ -568,7 +568,7 @@ location ~ \.jhp$ {
 
 ### 体积
 
-实测（Windows x64，Node 22.24.0，0.1.9）：
+实测（Windows x64，Node 22.24.0，0.1.9；这轮是发布当时的记录，基线随后升到 Node 26，见 CHANGELOG）：
 
 | 文件 | 大小 |
 | --- | --- |
@@ -588,8 +588,8 @@ location ~ \.jhp$ {
 
 `.github/workflows/windows.yaml` 两个 job：
 
-1. **Tests (Linux)** — 便宜的前置门禁：`bash ext/apcu/build.sh` 编出 `jhp_apcu.node`（借 runner 自带的 node 头文件）→ `node tests/run.mjs`（29 项）→ `node build/bundle.mjs` → 从 bundle 直接跑 CLI / `-r` / `JHP_SAPI=fpm` / `-m` / CGI 五个入口的冒烟。模板、编译器、引擎的问题在这里就被拦住，不浪费 Windows 机时。
-2. **Build (Windows x64)** — `windows-2022` + Node 22 + MSVC x64：装 esbuild → 下 Apache Lounge → 下 Node 头文件 → `actions/cache` 命中 `.cache/libnode/{jhp8ts.dll,jhp8ts.lib}` 就跳过编译 Node（key = `jhp8ts-<node版本>-win64-v1`），没命中才跑 30–60 分钟的 `vcbuild.bat dll` → 编 5 个前端 + Apache 模块 + apcu → 打包 → 冒烟 → 上传 `jhp-win64` 与 `jhp-win64-binaries` 两个 artifact；`v*` tag 自动附到 Release。
+1. **Tests (Linux)** — 便宜的前置门禁：`bash ext/apcu/build.sh` 编出 `jhp_apcu.node`（借 runner 自带的 node 头文件）→ `node tests/run.mjs`（60 项）→ `node build/bundle.mjs` → 从 bundle 直接跑 CLI / `-r` / `JHP_SAPI=fpm` / `-m` / CGI 五个入口的冒烟。模板、编译器、引擎的问题在这里就被拦住，不浪费 Windows 机时。
+2. **Build (Windows x64)** — `windows-2022` + Node 26 + MSVC x64：装 esbuild → 下 Apache Lounge → 下 Node 头文件 → `actions/cache` 命中 `.cache/libnode/{jhp8ts.dll,jhp8ts.lib}` 就跳过编译 Node（key = `jhp8ts-<node版本>-win64-v2`），没命中才跑 30–60 分钟的 `vcbuild.bat dll` → 编 5 个前端 + Apache 模块 + apcu → 打包 → 冒烟 → 上传 `jhp-win64` 与 `jhp-win64-binaries` 两个 artifact；`v*` tag 自动附到 Release。
 
 手工触发（`workflow_dispatch`）时会问一个输入框 **Override the Apache Lounge httpd win64 zip URL**：
 
