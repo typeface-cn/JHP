@@ -58,7 +58,10 @@ export class ExtensionManager {
           requires: manifest.requires || [],
         });
       } catch (error) {
-        throw new Error(`Extension manifest ${manifestPath}: ${error.message}`);
+        // A malformed manifest is a startup-level problem, exactly like PHP's
+        // "Unable to load dynamic library": report it once and keep serving,
+        // never throw per request (that would turn every page into a 500).
+        reportExtensionProblem(`Extension manifest ${manifestPath}: ${error.message}`);
       }
     }
 

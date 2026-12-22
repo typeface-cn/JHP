@@ -11,8 +11,6 @@ const JSON_HEX_QUOT = 8;
 const JSON_PRETTY_PRINT = 128;
 const JSON_THROW_ON_ERROR = 4194304;
 
-let lastError = 0;
-let lastErrorMessage = 'No error';
 
 export const JSON_ERRORS = {
   0: 'No error',
@@ -27,15 +25,18 @@ export const JSON_ERRORS = {
 };
 
 function quote(text, options) {
-  let out = JSON.stringify(text);
-  if (options & JSON_HEX_TAG) out = out.replace(/</g, '\\u003C').replace(/>/g, '\\u003E');
-  if (options & JSON_HEX_AMP) out = out.replace(/&/g, '\\u0026');
-  if (options & JSON_HEX_APOS) out = out.replace(/'/g, '\\u0027');
-  if (options & JSON_HEX_QUOT) out = out.replace(/"/g, '\\u0022');
-  return out;
+  // Replace only inside the payload: `JSON.stringify` decides where the
+  // structural quotes go, and rewriting whole-result `"` characters (as this
+  // used to) turned the keys into `\u0022a\u0022` and produced invalid JSON.
+  let body = JSON.stringify(text).slice(1, -1);
+  if (options & JSON_HEX_TAG) body = body.replace(/</g, '\\u003C').replace(/>/g, '\\u003E');
+  if (options & JSON_HEX_AMP) body = body.replace(/&/g, '\\u0026');
+  if (options & JSON_HEX_APOS) body = body.replace(/'/g, '\\u0027');
+  if (options & JSON_HEX_QUOT) body = body.replace(/\\"/g, '\\u0022');
+  return `"${body}"`;
 }
 
-function encodeValue(value, options, depth, seen) {
+function encodeValue(value, options, depth, seen, maxDepth = 512) {
   const pretty = (options & JSON_PRETTY_PRINT) !== 0;
   const pad = '    '.repeat(depth + 1);
   const closePad = '    '.repeat(depth);
@@ -55,24 +56,24 @@ function encodeValue(value, options, depth, seen) {
   if (Array.isArray(value) && value.length === 0) return '[]';
   if (!Array.isArray(value) && isPlainObject(value) && Object.keys(value).length === 0) return '{}';
 
-  if (depth > 512) throw Object.assign(new Error(JSON_ERRORS[1]), { code: 1 });
+  if (depth >= maxDepth) throw Object.assign(new Error(JSON_ERRORS[1]), { code: 1 });
   if (seen.has(value)) throw Object.assign(new Error(JSON_ERRORS[6]), { code: 6 });
 
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      const items = value.map((item) => encodeValue(item, options, depth + 1, seen));
+      const items = value.map((item) => encodeValue(item, options, depth + 1, seen, maxDepth));
       return pretty
         ? `[\n${pad}${items.join(`,\n${pad}`)}\n${closePad}]`
         : `[${items.join(',')}]`;
     }
     if (typeof value.toJSON === 'function') {
-      return encodeValue(value.toJSON(), options, depth + 1, seen);
+      return encodeValue(value.toJSON(), options, depth + 1, seen, maxDepth);
     }
     const keys = Object.keys(value).filter((k) => value[k] !== undefined && typeof value[k] !== 'function');
     if (!keys.length) return '{}';
     const items = keys.map(
-      (key) => `${quote(key, options)}:${pretty ? ' ' : ''}${encodeValue(value[key], options, depth + 1, seen)}`,
+      (key) => `${quote(key, options)}:${pretty ? ' ' : ''}${encodeValue(value[key], options, depth + 1, seen, maxDepth)}`,
     );
     return pretty
       ? `{\n${pad}${items.join(`,\n${pad}`)}\n${closePad}}`
@@ -84,36 +85,41 @@ function encodeValue(value, options, depth, seen) {
 
 export function install(rt) {
   const def = (name, fn) => rt.define(name, fn);
+  // `json_last_error()` is per request in PHP. A module-level variable made one
+  // request's failure visible to the next one served by the same process.
+  const state = { code: 0, message: JSON_ERRORS[0] };
 
   def('json_encode', (value, options = 0, depth = 512) => {
+    const flags = Number(options) || 0;
     try {
-      lastError = 0;
-      lastErrorMessage = JSON_ERRORS[0];
-      return encodeValue(value, Number(options) || 0, 0, new Set());
+      state.code = 0;
+      state.message = JSON_ERRORS[0];
+      return encodeValue(value, flags, 0, new Set(), Math.max(1, Math.trunc(Number(depth) || 512)));
     } catch (error) {
-      lastError = error.code || 4;
-      lastErrorMessage = JSON_ERRORS[lastError] || error.message;
-      if (Number(options) & JSON_THROW_ON_ERROR) throw error;
+      state.code = error.code || 4;
+      state.message = JSON_ERRORS[state.code] || error.message;
+      if (flags & JSON_THROW_ON_ERROR) throw error;
       return false;
     }
   });
 
   def('json_decode', (json, assoc = true, depth = 512, options = 0) => {
+    const flags = Number(options) || 0;
     try {
-      lastError = 0;
-      lastErrorMessage = JSON_ERRORS[0];
+      state.code = 0;
+      state.message = JSON_ERRORS[0];
       const parsed = JSON.parse(toStr(json));
       return assoc ? toPhp(parsed) : parsed;
     } catch (error) {
-      lastError = 4;
-      lastErrorMessage = JSON_ERRORS[4];
-      if (Number(options) & JSON_THROW_ON_ERROR) throw error;
+      state.code = 4;
+      state.message = JSON_ERRORS[4];
+      if (flags & JSON_THROW_ON_ERROR) throw error;
       return null;
     }
   });
 
-  def('json_last_error', () => lastError);
-  def('json_last_error_msg', () => lastErrorMessage);
+  def('json_last_error', () => state.code);
+  def('json_last_error_msg', () => state.message);
   def('json_validate', (json) => {
     try {
       JSON.parse(toStr(json));

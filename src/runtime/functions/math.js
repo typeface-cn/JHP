@@ -2,6 +2,8 @@
  * Math functions.
  */
 
+import crypto from 'node:crypto';
+
 import { toNum, toArray } from '../values.js';
 
 export function install(rt) {
@@ -13,15 +15,36 @@ export function install(rt) {
   def('round', (v, precision = 0, mode = null) => {
     const p = Math.trunc(toNum(precision));
     const factor = 10 ** p;
-    const n = toNum(v) * factor;
+    // Multiplying by `factor` introduces representation noise (0.285 * 100 is
+    // 28.499999999999996), so trim to 14 significant digits before deciding
+    // which half we are on — PHP's round() applies the same kind of correction.
+    const n = Number((toNum(v) * factor).toPrecision(14));
+    const sign = n < 0 ? -1 : 1;
+    const abs = Math.abs(n);
+    const floor = Math.floor(abs);
+    const fraction = abs - floor;
     let rounded;
-    if (mode === 1) rounded = Math.floor(n); // PHP_ROUND_HALF_DOWN-ish approximations
-    else if (mode === 2) rounded = n >= 0 ? Math.ceil(n) : Math.floor(n);
-    else if (mode === 3) rounded = Math.floor(n);
-    else if (mode === 4) rounded = n >= 0 ? Math.floor(n + 0.5) : Math.ceil(n - 0.5);
-    else rounded = Math.round(n);
-    return rounded / factor;
+    if (fraction === 0.5) {
+      switch (Number(mode)) {
+        case 2: // PHP_ROUND_HALF_DOWN
+          rounded = floor;
+          break;
+        case 3: // PHP_ROUND_HALF_EVEN
+          rounded = floor % 2 === 0 ? floor : floor + 1;
+          break;
+        case 4: // PHP_ROUND_HALF_ODD
+          rounded = floor % 2 === 0 ? floor + 1 : floor;
+          break;
+        default: // PHP_ROUND_HALF_UP
+          rounded = floor + 1;
+          break;
+      }
+    } else {
+      rounded = Math.round(abs);
+    }
+    return (sign * rounded) / factor;
   });
+
   def('sqrt', (v) => Math.sqrt(toNum(v)));
   def('pow', (base, exp) => Math.pow(toNum(base), toNum(exp)));
   def('exp', (v) => Math.exp(toNum(v)));
@@ -65,7 +88,9 @@ export function install(rt) {
   def('mt_rand', (min = 0, max = 2147483647) => randomInt(min, max));
   def('mt_srand', () => true);
   def('srand', () => true);
-  def('random_int', (min, max) => randomInt(min, max));
+  // PHP's random_int() is a CSPRNG ("cryptographically secure"); Math.random is
+  // predictable and must not be used for tokens.
+  def('random_int', (min, max) => cryptoRandomInt(min, max));
   def('random_float', (min = 0, max = 1) => Math.random() * (toNum(max) - toNum(min)) + toNum(min));
 
   def('fdiv', (a, b) => toNum(a) / toNum(b));
@@ -87,6 +112,13 @@ function compare(a, b) {
   const sa = String(a);
   const sb = String(b);
   return sa === sb ? 0 : sa < sb ? -1 : 1;
+}
+
+function cryptoRandomInt(min, max) {
+  let lo = Math.trunc(toNum(min));
+  let hi = Math.trunc(toNum(max));
+  if (lo > hi) [lo, hi] = [hi, lo];
+  return crypto.randomInt(lo, hi + 1);
 }
 
 function randomInt(min, max) {

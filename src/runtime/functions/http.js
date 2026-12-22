@@ -65,9 +65,23 @@ export function install(rt) {
     return out;
   });
 
+  /** Effective environment: request overlay on top of the process env. */
+  const readEnv = (name) => {
+    const key = toStr(name);
+    if (key in rt.env) return rt.env[key] === null ? undefined : rt.env[key];
+    return process.env[key];
+  };
+
   def('getenv', (name = null) => {
-    if (name === null) return { ...process.env };
-    const value = process.env[toStr(name)];
+    if (name === null) {
+      const out = { ...process.env };
+      for (const [key, value] of Object.entries(rt.env)) {
+        if (value === null) delete out[key];
+        else out[key] = value;
+      }
+      return out;
+    }
+    const value = readEnv(name);
     return value === undefined ? false : value;
   });
 
@@ -75,10 +89,14 @@ export function install(rt) {
     const text = toStr(assignment);
     const eq = text.indexOf('=');
     if (eq === -1) {
-      delete process.env[text];
+      rt.env[text] = null;
+      delete rt.$_ENV[text];
       return true;
     }
-    process.env[text.slice(0, eq)] = text.slice(eq + 1);
+    const key = text.slice(0, eq);
+    const value = text.slice(eq + 1);
+    rt.env[key] = value;
+    rt.$_ENV[key] = value;
     return true;
   });
 

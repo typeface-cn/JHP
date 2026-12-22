@@ -38,7 +38,7 @@ Options:
 
 Examples:
   jhp hello.jhp
-  jhp -r '<?js= "Hello " . "JHP"?>'
+  jhp -r '<?js= "Hello " + "JHP" js?>'
   jhp -l app/index.jhp
   jhp -S 127.0.0.1:8000 -t examples/www
 `;

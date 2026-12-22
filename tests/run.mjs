@@ -130,8 +130,9 @@ test('embed: init() is idempotent and reports the engine version', async () => {
 
 test('compiler: renders text, code and echo tags', async () => {
   const { response } = await render('A<?js $x = 1 + 1; js?>B<?js= $x js?>C');
-  assert.equal(response.body, 'A2C'.replace('2', 'B2'.slice(0, 0) || '') === 'AC' ? response.body : response.body);
-  assert.match(response.body, /^AB2C$/);
+  // The old assertion compared `response.body` with itself, so it could never
+  // fail; this one pins the exact rendering.
+  assert.equal(response.body, 'AB2C');
 });
 
 test('compiler: eats a single newline after the closing tag', async () => {
@@ -577,6 +578,121 @@ async function waitForPort(port, timeout = 5000) {
     await new Promise((r) => setTimeout(r, 100));
   }
 }
+
+/* ------------------------------------------------------- regression guards */
+
+test('runtime: header() refuses CRLF injection', async () => {
+  const { response } = await render(
+    '<?js header("Location: /next?u=a" + String.fromCharCode(13, 10) + "X-Injected: 1"); echo "ok"; js?>',
+    { sapi: 'http' },
+  );
+  // display_errors is on, so the warning is part of the body: assert it is the
+  // only thing besides the echoed payload.
+  assert.match(response.body, /Header may not contain more than a single header/);
+  assert.match(response.body, /ok$/);
+  const names = response.headers.map((h) => h.name.toLowerCase());
+  assert.ok(!names.includes('x-injected'), 'injected header leaked into the response');
+  assert.ok(!names.includes('location'), 'a multi-line Location value must be dropped');
+});
+
+test('runtime: putenv() does not leak into later requests', async () => {
+  const first = await render('<?js putenv("JHP_TEST_LEAK=1"); echo getenv("JHP_TEST_LEAK"); js?>');
+  assert.equal(first.response.body, '1');
+  assert.equal(process.env.JHP_TEST_LEAK, undefined, 'process.env must stay untouched');
+  const second = await render('<?js var_export(getenv("JHP_TEST_LEAK")); js?>');
+  assert.match(second.response.body, /false/);
+});
+
+test('runtime: is_numeric follows the PHP 8 literal rules', async () => {
+  const { response } = await render(
+    '<?js= json_encode([is_numeric("0x1A"), is_numeric(" 42 "), is_numeric("1.5e3"), is_numeric("1_000"), is_numeric(".5")]) js?>',
+  );
+  assert.deepEqual(JSON.parse(response.body), [false, true, true, false, true]);
+});
+
+test('pcre: preg_replace honors the limit', async () => {
+  const { response } = await render('<?js= preg_replace("/a/", "x", "aaa", 2) js?>');
+  assert.equal(response.body, 'xxa');
+});
+
+test('pcre: preg_match supports PREG_OFFSET_CAPTURE with byte offsets', async () => {
+  const { response } = await render(
+    '<?js $m = []; preg_match("/(\\\\d+)/", "\u4e2d\u658712", $m, PREG_OFFSET_CAPTURE); echo json_encode($m[0]); js?>',
+  );
+  assert.deepEqual(JSON.parse(response.body), ['12', 6]);
+});
+
+test('pcre: an invalid pattern warns instead of throwing', async () => {
+  const { response, error } = await render('<?js var_export(preg_match("/[/", "x", $m)); js?>');
+  assert.equal(error, null);
+  assert.match(response.body, /false/);
+});
+
+test('pcre: preg_split keeps the tail in the last element', async () => {
+  const { response } = await render('<?js= json_encode(preg_split("/,/", "a,b,c", 2)) js?>');
+  assert.deepEqual(JSON.parse(response.body), ['a', 'b,c']);
+});
+
+test('serialize: unserialize() reads PHP object payloads', async () => {
+  const { response } = await render('<?js= json_encode(unserialize("O:3:\\"Foo\\":1:{s:1:\\"a\\";i:7;}")) js?>');
+  assert.deepEqual(JSON.parse(response.body), { a: 7 });
+});
+
+test('strings: base64_decode strict mode and hex2bin reject malformed input', async () => {
+  // display_errors is off so the warnings hex2bin() raises stay out of the body.
+  const { response } = await render(
+    '<?js= json_encode([base64_decode("!!", true), hex2bin("abc"), hex2bin("zz"), base64_decode("aGVsbG8=", true)]) js?>',
+    {},
+    config({ display_errors: 'Off' }),
+  );
+  assert.deepEqual(JSON.parse(response.body), [false, false, false, 'hello']);
+});
+
+test('session: the session lock is released after writing', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jhp-sess-'));
+  const cfg = config({ 'session.save_path': dir });
+  const first = await runRequest(cfg, { sapi: 'cli', scriptFilename: tmpFile('s.jhp', '<?js session_start(); $_SESSION.a = 1; js?>') });
+  assert.equal(first.response.statusCode, 200);
+  const lock = path.join(dir, `sess_${first.runtime.session_id()}.lock`);
+  assert.equal(fs.existsSync(lock), false, 'the lock file must be removed when the request ends');
+
+  const id = first.runtime.session_id();
+  const second = await runRequest(cfg, {
+    sapi: 'cli',
+    scriptFilename: tmpFile('s2.jhp', '<?js session_start(); echo $_SESSION.a; js?>'),
+    cookies: { JHPSESSID: id },
+  });
+  assert.equal(second.response.body, '1');
+});
+
+test('fpm: an oversized body is rejected with 413', async () => {
+  const port = await freePort();
+  const child = spawn(process.execPath, [FPM, '-l', `127.0.0.1:${port}`, '-c', INI, '-q', '-d', 'post_max_size=1024'], {
+    cwd: ROOT,
+    stdio: 'ignore',
+  });
+  try {
+    await waitForPort(port);
+    const script = tmpFile('post.jhp', '<?js= strlen($_POST.body ?? "") js?>');
+    const body = Buffer.alloc(8192, 0x61);
+    const res = await fastcgiRequest({
+      host: '127.0.0.1',
+      port,
+      params: {
+        REQUEST_METHOD: 'POST',
+        SCRIPT_FILENAME: script,
+        SCRIPT_NAME: '/post.jhp',
+        CONTENT_TYPE: 'application/x-www-form-urlencoded',
+        CONTENT_LENGTH: String(body.length),
+        REQUEST_URI: '/post.jhp',
+      },
+      body,
+    });
+    assert.equal(res.status, 413);
+  } finally {
+    child.kill();
+  }
+});
 
 /* ------------------------------------------------------------------- runner */
 

@@ -44,8 +44,10 @@ export function vsprintf(format, args) {
           break;
         }
         case 'u': {
+          // PHP's %u is an unsigned 64-bit value; `>>> 0` truncates to 32 bits
+          // (sprintf('%u', -1) gave 4294967295 instead of 18446744073709551615).
           const n = Math.trunc(toNum(value));
-          out = String(n >>> 0);
+          out = n < 0 ? BigInt.asUintN(64, BigInt(n)).toString() : String(n);
           break;
         }
         case 'f':
@@ -71,16 +73,16 @@ export function vsprintf(format, args) {
           break;
         }
         case 'x':
-          out = Math.trunc(toNum(value)).toString(16);
+          out = unsigned(numeric(value)).toString(16);
           break;
         case 'X':
-          out = Math.trunc(toNum(value)).toString(16).toUpperCase();
+          out = unsigned(numeric(value)).toString(16).toUpperCase();
           break;
         case 'o':
-          out = Math.trunc(toNum(value)).toString(8);
+          out = unsigned(numeric(value)).toString(8);
           break;
         case 'b':
-          out = Math.trunc(toNum(value)).toString(2);
+          out = unsigned(numeric(value)).toString(2);
           break;
         default:
           out = match;
@@ -94,6 +96,15 @@ export function vsprintf(format, args) {
       return out;
     },
   );
+}
+
+/** PHP renders negative %x/%o/%b values as 64-bit two's complement. */
+function numeric(value) {
+  return Math.trunc(toNum(value));
+}
+
+function unsigned(n) {
+  return n < 0 ? BigInt.asUintN(64, BigInt(n)) : BigInt(n);
 }
 
 export function printR(value, { indent = 0, seen = new Set() } = {}) {

@@ -74,6 +74,8 @@ extern void jhp_engine_stop(void);
 #define JHP_MAX_RECORD 65535
 #define JHP_IO_TIMEOUT 60
 #define JHP_READ_CHUNK 8192
+/* Upper bound for buffered response headers while looking for the blank line. */
+#define JHP_MAX_HEADERS (128 * 1024)
 
 typedef struct {
     char *listen;
@@ -582,6 +584,9 @@ static int jhp_handler(request_rec *r)
     apr_size_t body_len = 0;
     char *pending = NULL;
     apr_size_t pending_len = 0;
+    apr_size_t pending_cap = JHP_READ_CHUNK + JHP_MAX_RECORD + 8;
+    char *headers_buf = NULL;
+    apr_size_t headers_len = 0;
     int headers_sent = 0;
     int status = HTTP_OK;
     apr_status_t rv;
@@ -708,20 +713,24 @@ static int jhp_handler(request_rec *r)
     }
 
     /* ---- read the response ---- */
-    pending = apr_palloc(pool, JHP_READ_CHUNK + JHP_MAX_RECORD + 8);
+    pending = apr_palloc(pool, pending_cap);
     pending_len = 0;
 
     for (;;) {
-        apr_size_t got = JHP_READ_CHUNK;
+        apr_size_t got;
         unsigned char *frame;
         apr_size_t content_len;
         apr_size_t padding_len;
         unsigned char type;
         char *content;
 
-        if (pending_len >= JHP_READ_CHUNK + JHP_MAX_RECORD) {
+        /* Never let the read run past the buffer: `got` used to be the full
+         * chunk even when only part of it fit, which wrote heap bytes past
+         * `pending` whenever a large record was still incomplete. */
+        if (pending_len >= pending_cap) {
             break;
         }
+        got = pending_cap - pending_len;
 
         rv = apr_socket_recv(sock, pending + pending_len, &got);
         if (rv != APR_SUCCESS || got == 0) {
@@ -742,25 +751,41 @@ static int jhp_handler(request_rec *r)
 
             if (type == FCGI_STDOUT && content_len) {
                 if (!headers_sent) {
-                    char *blank = jhp_memmem(content, content_len, "\r\n\r\n", 4);
+                    char *blank;
+
+                    /* Headers can span several records: jhp-fpm splits its
+                     * payload into 32 KiB chunks, so a long Set-Cookie list
+                     * regularly straddles one. Buffer everything until the
+                     * blank line arrives instead of throwing the first half
+                     * away (which lost both headers and body bytes). */
+                    if (!headers_buf) {
+                        headers_buf = apr_palloc(pool, JHP_MAX_HEADERS);
+                        headers_len = 0;
+                    }
+                    if (headers_len + content_len > JHP_MAX_HEADERS) {
+                        ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                                      "mod_jhp: response headers exceed %d bytes",
+                                      (int)JHP_MAX_HEADERS);
+                        goto done;
+                    }
+                    memcpy(headers_buf + headers_len, content, content_len);
+                    headers_len += content_len;
+
+                    blank = jhp_memmem(headers_buf, headers_len, "\r\n\r\n", 4);
                     if (blank) {
-                        apr_size_t header_len = (apr_size_t)(blank - content) + 2;
+                        apr_size_t header_len = (apr_size_t)(blank - headers_buf) + 2;
                         apr_size_t body_off = header_len + 2;
                         char *copy = apr_palloc(pool, header_len + 1);
 
-                        memcpy(copy, content, header_len);
+                        memcpy(copy, headers_buf, header_len);
                         copy[header_len] = '\0';
                         status = jhp_parse_cgi_headers(r, copy, header_len);
                         r->status = status;
                         headers_sent = 1;
-                        if (content_len > body_off) {
-                            ap_rwrite(content + body_off,
-                                      (int)(content_len - body_off), r);
+                        if (headers_len > body_off) {
+                            ap_rwrite(headers_buf + body_off,
+                                      (int)(headers_len - body_off), r);
                         }
-                    } else {
-                        /* Headers split across records: keep them for later. */
-                        ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r,
-                                      "mod_jhp: headers exceed one record");
                     }
                 } else {
                     ap_rwrite(content, (int)content_len, r);

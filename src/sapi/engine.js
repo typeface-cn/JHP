@@ -7,6 +7,8 @@
 import { Runtime } from '../runtime/runtime.js';
 import { installStandardLibrary } from '../runtime/functions/index.js';
 import { loadExtensions } from '../ext/loader.js';
+import path from 'node:path';
+
 import { JhpError, JhpExit, formatErrorHtml, formatErrorText } from '../errors.js';
 import { JHP_VERSION } from '../version.js';
 
@@ -96,11 +98,14 @@ export function renderError(error, runtime) {
     return {
       statusCode: 500,
       contentType: 'application/json; charset=UTF-8',
+      // JSON clients (APIs) get the location but never the server's absolute
+      // path: `display_errors` is meant for developers, not for leaking the
+      // deployment layout to whoever triggered the error.
       body: JSON.stringify({
         error: {
           type: error.kind || 'Error',
           message: error.message,
-          file: error.file,
+          file: error.file ? path.basename(error.file) : error.file,
           line: error.line,
         },
       }),

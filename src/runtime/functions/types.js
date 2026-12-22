@@ -5,6 +5,8 @@
 import { isPhpArray, isPlainObject, toStr, toNum, toInt, toBool, phpType, isEmpty } from '../values.js';
 import { printR } from './output.js';
 
+const NUMERIC_LITERAL = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
 export function install(rt) {
   const def = (name, fn) => rt.define(name, fn);
 
@@ -29,7 +31,9 @@ export function install(rt) {
   def('is_real', (v) => typeof v === 'number' && !Number.isInteger(v));
   def('is_numeric', (v) => {
     if (typeof v === 'number') return !Number.isNaN(v);
-    if (typeof v === 'string') return v.trim() !== '' && !Number.isNaN(Number(v));
+    // PHP 8 only accepts decimal literals with optional surrounding whitespace:
+    // `Number('0x1A')` is 26 in JS but is_numeric('0x1A') is false in PHP.
+    if (typeof v === 'string') return NUMERIC_LITERAL.test(v.trim());
     return false;
   });
   def('is_bool', (v) => typeof v === 'boolean');

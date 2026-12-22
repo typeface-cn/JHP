@@ -61,7 +61,10 @@ export function toBool(value) {
   if (t === 'string') return value !== '' && value !== '0';
   if (t === 'bigint') return value !== 0n;
   if (Array.isArray(value)) return value.length > 0;
-  if (t === 'object') return Object.keys(value).length > 0;
+  // A plain object is how JHP spells PHP's array, so it follows array truthiness;
+  // anything else with a prototype (Date, Map, class instance) is a PHP object
+  // and objects are always truthy.
+  if (t === 'object') return isPlainObject(value) ? Object.keys(value).length > 0 : true;
   return false;
 }
 
@@ -169,6 +172,10 @@ export function parseQuery(query) {
   if (!query) return result;
   const str = String(query).replace(/^\?/, '');
   if (!str) return result;
+  /* Containers whose integer keys were written out of order (`a[1]=x&a[0]=y`).
+   * PHP keeps those as a hash (`{"1":"x","0":"y"}`), a JS array would silently
+   * reorder them into a list, so they are excluded from list promotion. */
+  const unordered = new Set();
 
   for (const pair of str.split('&')) {
     if (!pair) continue;
@@ -191,43 +198,114 @@ export function parseQuery(query) {
     let im;
     while ((im = re.exec(m[2]))) indexes.push(im[1]);
 
-    let cursor = result;
     if (indexes.length === 0) {
       assignLeaf(result, base, value);
       continue;
     }
-    if (cursor[base] === undefined) cursor[base] = indexes[0] === '' ? [] : Object.create(null);
-    cursor = cursor[base];
+
+    let parent = result;
+    let parentKey = base;
+    if (result[base] === undefined) result[base] = indexes[0] === '' ? [] : Object.create(null);
+    let cursor = result[base];
     for (let i = 0; i < indexes.length; i++) {
       const idx = indexes[i];
       const last = i === indexes.length - 1;
       if (idx === '') {
-        if (!Array.isArray(cursor)) {
-          // promote object to array keeping order
+        // `a[]` always appends at the next integer index. When the container is
+        // an object (because an earlier `a[0]` / `a[5]` created one) it is
+        // promoted to an array first, which may produce a *new* object, so the
+        // parent slot and the key written have to be carried back out.
+        const slot = appendValue(cursor, last ? value : indexes[i + 1] === '' ? [] : Object.create(null));
+        if (slot.container !== cursor) {
+          parent[parentKey] = slot.container;
+          cursor = slot.container;
         }
-        if (last) cursor.push(value);
-        else {
-          cursor.push(indexes[i + 1] === '' ? [] : Object.create(null));
-          cursor = cursor[cursor.length - 1];
+        if (!last) {
+          parent = cursor;
+          parentKey = slot.key;
+          cursor = cursor[slot.key];
         }
         continue;
       }
       if (last) {
-        assignLeaf(cursor, idx, value);
+        // An explicit index assigns (PHP: `?a[0]=1&a[0]=2` is `[2]`); it does
+        // not accumulate the way a repeated bare key does.
+        if (cursor[idx] === undefined && /^(0|[1-9][0-9]*)$/.test(idx) && Number(idx) !== nextIntegerKey(cursor)) {
+          unordered.add(cursor);
+        }
+        cursor[idx] = value;
       } else {
         if (cursor[idx] === undefined || typeof cursor[idx] !== 'object') {
           cursor[idx] = indexes[i + 1] === '' ? [] : Object.create(null);
         }
+        parent = cursor;
+        parentKey = idx;
         cursor = cursor[idx];
       }
     }
   }
 
-  return result;
+  return listify(result, unordered);
 }
 
-function assignLeaf(container, key, value) {
-  if (Array.isArray(container) && key === '') {
+/** Turns ordered integer-keyed hashes back into JS arrays (PHP lists). */
+function listify(node, unordered) {
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      if (node[i] && typeof node[i] === 'object') node[i] = listify(node[i], unordered);
+    }
+    return node;
+  }
+  if (node === null || typeof node !== 'object') return node;
+  const keys = Object.keys(node);
+  for (const k of keys) node[k] = listify(node[k], unordered);
+  if (keys.length && !unordered.has(node) && keys.every((k, i) => k === String(i))) {
+    return keys.map((k) => node[k]);
+  }
+  return node;
+}
+
+/**
+ * PHP's `$arr[] = $v`: append at the highest integer key + 1.
+ *
+ * Returns the container that actually holds the slot (a fresh array when an
+ * integer-keyed object had to be promoted) plus the key that was written, so
+ * the caller can write the promoted container back into its parent.
+ */
+function appendValue(container, value) {
+  if (Array.isArray(container)) {
+    const key = String(container.length);
+    container.push(value);
+    return { container, key };
+  }
+  const keys = Object.keys(container);
+  // Only promote a *list* (0, 1, 2 …): `a[5]=x` followed by `a[]=y` must stay a
+  // hash with keys 5 and 6, not become a sparse array with holes.
+  const isList = keys.length > 0 && keys.every((k, i) => k === String(i));
+  if (isList) {
+    const list = [];
+    for (const k of keys) list[Number(k)] = container[k];
+    const key = String(list.length);
+    list.push(value);
+    return { container: list, key };
+  }
+  const key = String(nextIntegerKey(container));
+  container[key] = value;
+  return { container, key };
+}
+
+function nextIntegerKey(container) {
+  let max = -1;
+  for (const k of Object.keys(container)) {
+    if (/^(0|[1-9][0-9]*)$/.test(k)) {
+      const n = Number(k);
+      if (n > max) max = n;
+    }
+  }
+  return max + 1;
+}
+
+function assignLeaf(container, key, value) {  if (Array.isArray(container) && key === '') {
     container.push(value);
     return;
   }

@@ -82,18 +82,27 @@ function cookiesFromHeader(header) {
 /**
  * Builds the CGI style response: `Status: …\r\nHeader: …\r\n\r\n<body>`.
  */
+const UNSAFE_HEADER = /[\r\n\0]/;
+
 export function buildCgiResponse(response, { head = false } = {}) {
-  const statusText = response.statusText || STATUS_TEXT[response.statusCode] || 'Unknown';
+  const statusText = (response.statusText || STATUS_TEXT[response.statusCode] || 'Unknown').replace(/[\r\n\0]/g, ' ');
   const lines = [`Status: ${response.statusCode} ${statusText}`];
 
   const seen = new Set();
   for (const header of response.headers) {
     const lower = header.name.toLowerCase();
     if (lower === 'status') continue;
+    // Defense in depth: `header()`/`setcookie()` already reject CRLF, but a
+    // single unsanitized value here would let a request forge extra response
+    // headers, so never concatenate one unchecked.
+    if (UNSAFE_HEADER.test(header.name) || UNSAFE_HEADER.test(String(header.value))) continue;
     seen.add(lower);
     lines.push(`${header.name}: ${header.value}`);
   }
-  for (const cookie of response.cookies) lines.push(`Set-Cookie: ${cookie}`);
+  for (const cookie of response.cookies) {
+    if (UNSAFE_HEADER.test(String(cookie))) continue;
+    lines.push(`Set-Cookie: ${cookie}`);
+  }
 
   const body = head ? '' : response.body;
   if (!seen.has('content-length')) lines.push(`Content-Length: ${Buffer.byteLength(response.body, 'utf8')}`);
@@ -298,10 +307,16 @@ export function startFpm(config, options = {}) {
           state.finished = true;
           if (state.params) execute(state, state.params);
         } else {
-          state.stdinChunks.push(Buffer.from(content));
-          state.stdinLength += content.length;
-          if (maxBody && state.stdinLength > maxBody) {
+          // Buffer at most `maxBody + 1` bytes: enough for the 413 check to
+          // fire, and bounded so an oversized upload cannot grow memory without
+          // limit. Anything past that is counted and dropped.
+          const limit = maxBody ? maxBody + 1 : Infinity;
+          const room = Math.max(0, Math.min(content.length, limit - state.stdinLength));
+          if (room > 0) state.stdinChunks.push(Buffer.from(content.subarray(0, room)));
+          state.stdinLength += room;
+          if (content.length > room) {
             state.aborted = true;
+            state.discardedBytes = (state.discardedBytes || 0) + (content.length - room);
           }
         }
       }

@@ -128,11 +128,13 @@ function buildPieces(segments) {
     if (seg.type === 'code') {
       const rewritten = rewriteStatements(seg.content);
       const trimmed = rewritten.replace(/^[ \t]*\r?\n/, '');
-      // Keep the original newline count so the mapping stays exact.
-      const droppedNewlines = rewritten.length - trimmed.length;
+      // The stripped prefix is at most one newline plus its indentation, so the
+      // line offset is 0 or 1. Measuring characters here (the old code did)
+      // shifted every diagnostic below a deeply indented line.
+      const droppedNewlines = (rewritten.match(/\n/g) || []).length - (trimmed.match(/\n/g) || []).length;
       pieces.push({
         code: `\n${trimmed}\n`,
-        line: seg.line + countLines('\n'.repeat(Math.max(0, droppedNewlines))),
+        line: seg.line + droppedNewlines,
         leadIn: 1,
       });
       continue;

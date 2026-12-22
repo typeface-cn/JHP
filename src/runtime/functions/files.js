@@ -92,8 +92,15 @@ export function install(rt) {
   def('fopen', (filename, mode = 'r', useIncludePath = false) => {
     const target = toStr(filename);
     const raw = toStr(mode).replace(/[bt]/g, '') || 'r';
-    const flags = { r: 'r', 'r+': 'r+', w: 'w', 'w+': 'w+', a: 'a', 'a+': 'a+', x: 'wx', 'x+': 'wx+', c: 'w', 'c+': 'w+' }[raw];
-    if (!flags) {
+    // `c`/`c+` mean "create if missing, write from the start, never truncate".
+    // Node has no letter flag for that, and mapping them to `w`/`w+` (which do
+    // truncate) silently wipes the file, so they use the numeric flags instead.
+    const numeric = {
+      c: fs.constants.O_WRONLY | fs.constants.O_CREAT,
+      'c+': fs.constants.O_RDWR | fs.constants.O_CREAT,
+    };
+    const flags = numeric[raw] ?? { r: 'r', 'r+': 'r+', w: 'w', 'w+': 'w+', a: 'a', 'a+': 'a+', x: 'wx', 'x+': 'wx+' }[raw];
+    if (flags === undefined) {
       rt.warning(`fopen(${target}): '"${raw}"' is not a valid mode`);
       return false;
     }
@@ -105,7 +112,7 @@ export function install(rt) {
       rt.warning(`fopen(${target}): Failed to open stream: ${error.code === 'ENOENT' ? 'No such file or directory' : error.message}`);
       return false;
     }
-    const append = flags.startsWith('a');
+    const append = raw.startsWith('a');
     const size = fs.fstatSync(fd).size;
     return registerHandle({
       __jhpFile: 'stream',
@@ -114,7 +121,7 @@ export function install(rt) {
       path: resolved,
       mode: raw,
       readable: raw.includes('+') || raw.startsWith('r'),
-      writable: raw.includes('+') || /^[wa]/.test(raw),
+      writable: raw.includes('+') || /^[waxc]/.test(raw),
       append,
       pos: append ? size : 0,
       eof: false,
@@ -191,7 +198,7 @@ export function install(rt) {
     const stream = resolveHandle(handle, 'fseek');
     if (!stream) return -1;
     const size = (() => { try { return fs.fstatSync(stream.fd).size; } catch { return 0; } })();
-    const base = whence === 1 ? stream.pos : whence === 2 ? size : 0;
+    const base = whence === 1 ? stream.pos - stream.buffer.length : whence === 2 ? size : 0;
     stream.pos = Math.max(0, base + Math.trunc(toNum(offset)));
     stream.buffer = Buffer.alloc(0);
     stream.eof = false;

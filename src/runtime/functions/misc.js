@@ -44,14 +44,19 @@ export function install(rt) {
   def('jhp_exit', (status = 0) => rt.functions.get('die')(status));
   def('exit', (status = 0) => rt.functions.get('die')(status));
 
-  def('sleep', (seconds) => {
+  // `Atomics.wait` blocks the whole thread, and every JHP SAPI serves requests
+  // from one event loop: a single `sleep(2)` used to stall every other request
+  // for two seconds. These return a Promise instead, so `await sleep(1);` waits
+  // without freezing the server (same convention as `await curl_exec()`).
+  def('sleep', async (seconds) => {
     const ms = Math.max(0, toNum(seconds) * 1000);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    await new Promise((resolve) => setTimeout(resolve, ms));
     return 0;
   });
 
-  def('usleep', (microseconds) => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, toNum(microseconds) / 1000));
+  def('usleep', async (microseconds) => {
+    const ms = Math.max(0, toNum(microseconds) / 1000);
+    await new Promise((resolve) => setTimeout(resolve, ms));
     return null;
   });
 
@@ -159,8 +164,15 @@ export function install(rt) {
   // --------------------------------------------------------------- hashes
 
   def('hash', (algorithm, data, binary = false) => {
+    const name = normalizeAlgorithm(algorithm);
+    // crc32 is not in Node's digest list; mapping it to sha256 (which this used
+    // to do) returned a completely different digest without any error.
+    if (name === 'crc32') {
+      const digest = Buffer.from(crc32Hex(Buffer.from(toStr(data), 'utf8')), 'hex');
+      return binary ? digest.toString('latin1') : digest.toString('hex');
+    }
     try {
-      const digest = crypto.createHash(normalizeAlgorithm(algorithm)).update(toStr(data), 'utf8').digest();
+      const digest = crypto.createHash(name).update(toStr(data), 'utf8').digest();
       return binary ? digest.toString('latin1') : digest.toString('hex');
     } catch {
       return false;
@@ -190,16 +202,33 @@ export function install(rt) {
 
   def('random_bytes', (length) => crypto.randomBytes(Math.max(1, Math.trunc(toNum(length)))).toString('latin1'));
 
-  def('password_hash', (password, algorithm = 'bcrypt', options = {}) => {
-    const salt = crypto.randomBytes(16);
+  // JHP cannot produce PHP's `$2y$` bcrypt (that needs a Blowfish
+  // implementation) or argon2, so the hash is scrypt and says so. Marking
+  // scrypt output as "bcrypt" made hashes look interchangeable with PHP's when
+  // they are not, and `password_verify` then rejected every real PHP hash with
+  // no explanation.
+  def('password_hash', (password, algorithm = 'scrypt', options = {}) => {
+    const name = String(algorithm).toLowerCase();
+    if (name !== 'scrypt') {
+      rt.warning(`password_hash(): algorithm "${algorithm}" is not supported; JHP only implements scrypt`);
+      return false;
+    }
     const cost = Number(options?.cost) || 16384;
+    const salt = crypto.randomBytes(16);
     const derived = crypto.scryptSync(toStr(password), salt, 32, { N: cost, r: 8, p: 1 });
-    return `$jhp$${algorithm}$${cost}$${salt.toString('base64url')}$${derived.toString('base64url')}`;
+    return `$jhp$scrypt$${cost}$${salt.toString('base64url')}$${derived.toString('base64url')}`;
   });
 
   def('password_verify', (password, hash) => {
-    const parts = toStr(hash).split('$');
-    if (parts.length < 6 || parts[1] !== 'jhp') return false;
+    const text = toStr(hash);
+    if (!text.startsWith('$jhp$')) {
+      // `$2y$`, `$argon2id$`, `$1$`: a PHP hash. Say so instead of returning a
+      // bare false that gets read as "wrong password".
+      rt.warning('password_verify(): this hash was produced by PHP (bcrypt/argon2), which JHP cannot verify');
+      return false;
+    }
+    const parts = text.split('$');
+    if (parts.length < 6 || parts[2] !== 'scrypt') return false;
     const cost = Number(parts[3]);
     const salt = Buffer.from(parts[4], 'base64url');
     const expected = Buffer.from(parts[5], 'base64url');
@@ -211,8 +240,20 @@ export function install(rt) {
     }
   });
 
+  def('password_get_info', (hash) => {
+    const text = toStr(hash);
+    if (text.startsWith('$jhp$scrypt$')) {
+      return { algo: 'scrypt', algoName: 'scrypt', options: { cost: Number(text.split('$')[3]) || 0 } };
+    }
+    return { algo: null, algoName: null, options: [] };
+  });
+
   def('password_needs_rehash', () => false);
-  def('crypt', (password, salt) => rt.functions.get('password_hash')(password));
+  // PHP's crypt() is deterministic for a given salt (DES/MD5/bcrypt). JHP has
+  // none of those primitives, and returning a random-salt scrypt hash meant
+  // `crypt($pw, $salt) === $stored` could never match. `*0` is PHP's own
+  // "unsupported" marker.
+  def('crypt', () => '*0');
 
   // ---------------------------------------------------------------- errors
 
@@ -252,11 +293,18 @@ export function install(rt) {
       const pa = String(a).split(/[.\-_+]/).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
       const pb = String(b).split(/[.\-_+]/).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
       const len = Math.max(pa.length, pb.length);
+      // PHP orders special forms dev < alpha < beta < RC < # < pl, all of them
+      // *below* a plain number, so "1.0-dev" < "1.0" and "1.0" < "1.0-pl1".
+      const SPECIAL = { dev: 0, alpha: 1, a: 1, beta: 2, b: 2, rc: 3, '#': 4, pl: 5, p: 5 };
+      const rank = (x) => (typeof x === 'number' ? 999 : SPECIAL[String(x).toLowerCase()] ?? 998);
       for (let i = 0; i < len; i++) {
         const x = pa[i] ?? 0;
         const y = pb[i] ?? 0;
         if (x === y) continue;
         if (typeof x === 'number' && typeof y === 'number') return x < y ? -1 : 1;
+        const rx = rank(x);
+        const ry = rank(y);
+        if (rx !== ry) return rx < ry ? -1 : 1;
         return String(x) < String(y) ? -1 : 1;
       }
       return 0;
@@ -293,6 +341,23 @@ export function install(rt) {
 }
 
 
+const CRC32_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[i] = c;
+  }
+  return table;
+})();
+
+/** Standard CRC-32 (the polynomial PHP's `hash('crc32', …)` uses). */
+function crc32Hex(bytes) {
+  let crc = -1;
+  for (const byte of bytes) crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ byte) & 0xff];
+  return ((crc ^ -1) >>> 0).toString(16).padStart(8, '0');
+}
+
 function normalizeAlgorithm(name) {
   const map = {
     sha256: 'sha256',
@@ -301,7 +366,6 @@ function normalizeAlgorithm(name) {
     sha512: 'sha512',
     sha384: 'sha384',
     sha224: 'sha224',
-    crc32: 'sha256',
   };
   const key = String(name).toLowerCase().replace(/-/g, '');
   return map[key] || key;

@@ -25,10 +25,14 @@ export function register(rt) {
       rt.warning(`openssl_encrypt(): Unknown cipher algorithm "${method}"`);
       return false;
     }
-    const keyBuffer = Buffer.from(String(key), 'utf8').subarray(0, spec.keyLength);
+    const keyBuffer = alignKey(rt, key, spec.keyLength, 'openssl_encrypt');
     const ivBuffer = iv ? Buffer.from(String(iv), 'latin1').subarray(0, spec.ivLength) : crypto.randomBytes(spec.ivLength);
+    if (ivBuffer.length !== spec.ivLength) {
+      rt.warning(`openssl_encrypt(): IV is ${ivBuffer.length} bytes, ${spec.ivLength} required`);
+      return false;
+    }
 
-    const cipher = crypto.createCipheriv(spec.algorithm, keyBuffer.length === spec.keyLength ? keyBuffer : padKey(key, spec.keyLength), ivBuffer);
+    const cipher = crypto.createCipheriv(spec.algorithm, keyBuffer, ivBuffer);
     const encrypted = Buffer.concat([cipher.update(String(data), 'utf8'), cipher.final()]);
     const tag = spec.tag ? cipher.getAuthTag() : Buffer.alloc(0);
     return Buffer.concat([ivBuffer, tag, encrypted]).toString('base64');
@@ -42,7 +46,11 @@ export function register(rt) {
       const ivBuffer = iv ? Buffer.from(String(iv), 'latin1') : payload.subarray(0, spec.ivLength);
       const tag = spec.tag ? payload.subarray(spec.ivLength, spec.ivLength + 16) : null;
       const body = payload.subarray(spec.ivLength + (spec.tag ? 16 : 0));
-      const keyBuffer = padKey(key, spec.keyLength);
+      if (ivBuffer.length !== spec.ivLength) {
+        rt.warning(`openssl_decrypt(): IV is ${ivBuffer.length} bytes, ${spec.ivLength} required`);
+        return false;
+      }
+      const keyBuffer = alignKey(rt, key, spec.keyLength, 'openssl_decrypt');
       const decipher = crypto.createDecipheriv(spec.algorithm, keyBuffer, ivBuffer);
       if (tag) decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
@@ -78,10 +86,24 @@ export function register(rt) {
   def('crypto_available', () => true);
 }
 
-function padKey(key, length) {
+/**
+ * Fits `key` to the cipher's key length.
+ *
+ * PHP zero-pads short keys and truncates long ones, so the transformation
+ * itself must stay as-is; what used to be wrong was doing it silently, which
+ * made two different passwords produce identical ciphertext with no hint at
+ * all. Keep the PHP-compatible result, report the adjustment.
+ */
+function alignKey(rt, key, length, fn) {
   const buffer = Buffer.from(String(key), 'utf8');
   if (buffer.length === length) return buffer;
-  return Buffer.concat([buffer, Buffer.alloc(Math.max(0, length - buffer.length))]).subarray(0, length);
+  rt.warning(
+    `${fn}(): key is ${buffer.length} bytes, ${length} required; ` +
+      (buffer.length < length ? 'zero-padded' : 'truncated') +
+      ' to match the cipher',
+  );
+  if (buffer.length > length) return buffer.subarray(0, length);
+  return Buffer.concat([buffer, Buffer.alloc(length - buffer.length)]);
 }
 
 function normalize(algorithm) {

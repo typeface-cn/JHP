@@ -51,6 +51,33 @@ export function zonedParts(date, timeZone) {
   };
 }
 
+/**
+ * Turns wall-clock parts in `timeZone` into an instant.
+ *
+ * `new Date(y, m, d)` can only use the *process* zone, which is not necessarily
+ * `date.timezone`; this converts through the requested zone and converges in a
+ * couple of iterations across DST boundaries.
+ */
+export function zonedTimeToDate(year, month, day, hours, minutes, seconds, timeZone) {
+  const tz = timeZone || systemTimeZone();
+  const wanted = Date.UTC(year, month - 1, day, hours, minutes, seconds);
+  let ts = wanted;
+  for (let i = 0; i < 3; i += 1) {
+    const p = zonedParts(new Date(ts), tz);
+    const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hours, p.minutes, p.seconds);
+    const diff = wanted - asUtc;
+    if (diff === 0) break;
+    ts += diff;
+  }
+  return new Date(ts);
+}
+
+/** Midnight (or any hour) of the day that `date` falls on, in `timeZone`. */
+function dayInZone(date, timeZone, { addDays = 0, hour = 0 } = {}) {
+  const p = zonedParts(date, timeZone);
+  return zonedTimeToDate(p.year, p.month, p.day + addDays, hour, 0, 0, timeZone);
+}
+
 function daysInMonth(year, month) {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
@@ -116,7 +143,14 @@ export function formatDate(format, date, timeZone) {
         case 'n': return String(p.month);
         case 't': return String(daysInMonth(p.year, p.month));
         case 'L': return p.year % 4 === 0 && (p.year % 100 !== 0 || p.year % 400 === 0) ? '1' : '0';
-        case 'o': return String(p.year);
+        case 'o': {
+          // ISO-8601 week-numbering year, which differs from `Y` in the days
+          // around New Year (2027-01-01 belongs to week 53 of 2026).
+          const target = new Date(Date.UTC(p.year, p.month - 1, p.day));
+          const dayNumber = (target.getUTCDay() + 6) % 7;
+          target.setUTCDate(target.getUTCDate() - dayNumber + 3);
+          return String(target.getUTCFullYear());
+        }
         case 'X': return (p.year < 0 ? '-' : '') + pad(Math.abs(p.year), 4);
         case 'x': return (p.year < 0 ? '-' : '') + (Math.abs(p.year) >= 10000 ? String(Math.abs(p.year)) : pad(Math.abs(p.year), 4));
         case 'Y': return String(p.year);
@@ -165,9 +199,10 @@ export function install(rt) {
 
   def('time', () => Math.floor(Date.now() / 1000));
   def('microtime', (asFloat = false) => {
-    const now = Date.now();
-    const micro = Number(process.hrtime.bigint() % 1000000n) / 1e9;
-    const value = now / 1000 + micro;
+    // `performance.timeOrigin + performance.now()` is the only way to get a
+    // sub-millisecond epoch clock in Node; mixing `hrtime` with `Date.now`
+    // gives a phase-unrelated value that is really only millisecond accurate.
+    const value = (performance.timeOrigin + performance.now()) / 1000;
     return asFloat ? value : `0.${String(Math.floor((value % 1) * 1e6)).padStart(6, '0')} ${Math.floor(value)}`;
   });
   def('hrtime', (asNumber = false) => {
@@ -192,14 +227,19 @@ export function install(rt) {
   });
 
   def('mktime', (hour = null, minute = null, second = null, month = null, day = null, year = null) => {
-    const now = new Date();
-    const date = new Date(
-      year ?? now.getFullYear(),
-      (month ?? now.getMonth() + 1) - 1,
-      day ?? now.getDate(),
-      hour ?? now.getHours(),
-      minute ?? now.getMinutes(),
-      second ?? now.getSeconds(),
+    // PHP builds the timestamp in `date.timezone`, not in the process zone:
+    // `mktime(0,0,0,1,1,2026)` must format back as "2026-01-01 00:00:00" no
+    // matter what TZ the server runs under.
+    const zone = tz();
+    const now = zonedParts(new Date(), zone);
+    const date = zonedTimeToDate(
+      year ?? now.year,
+      month ?? now.month,
+      day ?? now.day,
+      hour ?? now.hours,
+      minute ?? now.minutes,
+      second ?? now.seconds,
+      zone,
     );
     return Math.floor(date.getTime() / 1000);
   });
@@ -236,17 +276,24 @@ export function install(rt) {
   });
 
   def('strtotime', (text, baseTimestamp = null) => {
-    const input = toStr(text).trim().toLowerCase();
+    const raw = toStr(text).trim();
+    const input = raw.toLowerCase();
     if (!input) return false;
+    const zone = tz();
     const base = baseTimestamp === null ? Date.now() : toNum(baseTimestamp) * 1000;
 
     if (input === 'now') return Math.floor(base / 1000);
     if (/^-?\d+$/.test(input)) return parseInt(input, 10);
 
-    const offsetMs = parseRelative(input, base);
-    if (offsetMs !== null) return Math.floor(offsetMs / 1000);
+    const relative = parseRelative(input, base, zone);
+    if (relative !== null) return Math.floor(relative / 1000);
 
-    const parsed = Date.parse(toStr(text));
+    // `2026-01-01` means local midnight in PHP. `Date.parse` reads a date-only
+    // string as *UTC* midnight (ECMA-262), which is 8 hours off east of UTC.
+    const absolute = parseAbsolute(raw, zone);
+    if (absolute !== null) return Math.floor(absolute / 1000);
+
+    const parsed = Date.parse(raw);
     if (!Number.isNaN(parsed)) return Math.floor(parsed / 1000);
     return false;
   });
@@ -256,63 +303,93 @@ export function install(rt) {
   def('date_timestamp_get', (date) => Math.floor((date instanceof Date ? date : new Date(date)).getTime() / 1000));
 }
 
-function parseRelative(input, base) {
-  const now = new Date(base);
-  let matched = false;
-  let result = new Date(base);
+/** `YYYY-MM-DD[ HH:MM[:SS]]`, interpreted as wall clock in `zone`. */
+function parseAbsolute(text, zone) {
+  const m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(String(text).trim());
+  if (!m) return null;
+  return zonedTimeToDate(
+    Number(m[1]), Number(m[2]), Number(m[3]),
+    Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0),
+    zone,
+  ).getTime();
+}
 
-  const keywords = {
-    now: () => {},
-    today: () => result.setHours(0, 0, 0, 0),
-    midnight: () => result.setHours(0, 0, 0, 0),
-    noon: () => result.setHours(12, 0, 0, 0),
-    tomorrow: () => {
-      result.setDate(result.getDate() + 1);
-      result.setHours(0, 0, 0, 0);
-    },
-    yesterday: () => {
-      result.setDate(result.getDate() - 1);
-      result.setHours(0, 0, 0, 0);
-    },
+function utcParts(date) {
+  return {
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+    hours: date.getUTCHours(),
+    minutes: date.getUTCMinutes(),
+    seconds: date.getUTCSeconds(),
   };
+}
 
-  if (keywords[input]) {
-    keywords[input]();
-    return result.getTime();
+/**
+ * Relative expressions (`today`, `+1 day`, `+2 weeks 3 hours`) evaluated in the
+ * configured time zone. The current implementation used local-time setters,
+ * which silently used the process zone instead of `date.timezone`.
+ */
+function parseRelative(input, base, zone) {
+  const text = String(input).trim().toLowerCase();
+  const anchorDate = new Date(base);
+
+  switch (text) {
+    case 'now':
+      return base;
+    case 'today':
+    case 'midnight':
+      return dayInZone(anchorDate, zone).getTime();
+    case 'noon':
+      return dayInZone(anchorDate, zone, { hour: 12 }).getTime();
+    case 'tomorrow':
+      return dayInZone(anchorDate, zone, { addDays: 1 }).getTime();
+    case 'yesterday':
+      return dayInZone(anchorDate, zone, { addDays: -1 }).getTime();
+    default:
+      break;
   }
 
   const relative = /([+-]?\d+)\s*(second|minute|hour|day|week|month|year)s?/g;
+  let matched = false;
+  let anchor = null;
   let match;
-  while ((match = relative.exec(input))) {
+  while ((match = relative.exec(text))) {
     matched = true;
     const amount = parseInt(match[1], 10);
+    const p = anchor ? utcParts(anchor) : zonedParts(anchorDate, zone);
+    // Normalise through UTC arithmetic so month/day overflows roll over the way
+    // PHP does, then re-anchor the wall clock in `zone` at the end.
+    const shifted = new Date(Date.UTC(p.year, p.month - 1, p.day, p.hours, p.minutes, p.seconds));
     switch (match[2]) {
       case 'second':
-        result.setSeconds(result.getSeconds() + amount);
+        shifted.setUTCSeconds(shifted.getUTCSeconds() + amount);
         break;
       case 'minute':
-        result.setMinutes(result.getMinutes() + amount);
+        shifted.setUTCMinutes(shifted.getUTCMinutes() + amount);
         break;
       case 'hour':
-        result.setHours(result.getHours() + amount);
+        shifted.setUTCHours(shifted.getUTCHours() + amount);
         break;
       case 'day':
-        result.setDate(result.getDate() + amount);
+        shifted.setUTCDate(shifted.getUTCDate() + amount);
         break;
       case 'week':
-        result.setDate(result.getDate() + amount * 7);
+        shifted.setUTCDate(shifted.getUTCDate() + amount * 7);
         break;
       case 'month':
-        result.setMonth(result.getMonth() + amount);
+        shifted.setUTCMonth(shifted.getUTCMonth() + amount);
         break;
       case 'year':
-        result.setFullYear(result.getFullYear() + amount);
+        shifted.setUTCFullYear(shifted.getUTCFullYear() + amount);
         break;
       default:
         break;
     }
+    anchor = shifted;
   }
 
-  if (matched) return result.getTime();
-  return null;
+  if (!matched) return null;
+  const q = utcParts(anchor);
+  return zonedTimeToDate(q.year, q.month, q.day, q.hours, q.minutes, q.seconds, zone).getTime();
 }

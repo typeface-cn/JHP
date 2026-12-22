@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+import { acquireLock, releaseLock, touchLock } from './session-lock.js';
+
 export class SessionManager {
   constructor(runtime) {
     this.runtime = runtime;
@@ -21,6 +23,8 @@ export class SessionManager {
     this.opened = false;
     this.isNew = false;
     this.destroyed = false;
+    this.lock = null;
+    this.lockTimeout = this.config.int('jhp.session_lock_timeout') || 10_000;
   }
 
   ensurePath() {
@@ -29,6 +33,46 @@ export class SessionManager {
     } catch {
       /* ignore */
     }
+  }
+
+  /** Lock path for a session id (`sess_<id>.lock`). */
+  lockFor(id) {
+    const file = this.fileFor(id);
+    return file ? `${file}.lock` : null;
+  }
+
+  /**
+   * Takes the session lock, replacing any lock held for another id.
+   *
+   * Failures are not fatal: PHP warns and carries on without serialization when
+   * `flock()` fails, and refusing to serve the page would be worse.
+   */
+  holdLock(id) {
+    const next = this.lockFor(id);
+    if (this.lock && this.lock.path === next) {
+      touchLock(this.lock);
+      return;
+    }
+    this.releaseLock();
+    if (!next) return;
+    this.lock = acquireLock(next, this.lockTimeout);
+    if (this.lock && this.lock.self) {
+      // Another request in this process is mid-flight for the same session.
+      // JHP serves requests on one thread, so blocking here would deadlock the
+      // event loop that must release the lock; proceed and say so.
+      this.lock = null;
+      this.runtime.warning('session_start(): Another request in this process holds the session lock; continuing unserialized');
+      return;
+    }
+    if (!this.lock) {
+      this.runtime.warning(`session_start(): Unable to lock session file ${next} after ${this.lockTimeout}ms`);
+    }
+  }
+
+  releaseLock() {
+    if (!this.lock) return;
+    releaseLock(this.lock);
+    this.lock = null;
   }
 
   fileFor(id) {
@@ -74,6 +118,8 @@ export class SessionManager {
         /* ignore */
       }
     }
+    // PHP releases the session lock when the request finishes writing.
+    this.releaseLock();
   }
 
   /** Called by `session_start()`; returns the `$_SESSION` container. */
@@ -85,14 +131,19 @@ export class SessionManager {
     let data = null;
 
     if (id) {
+      // Hold the lock across read .. write so two requests sharing an id cannot
+      // interleave their modifications (PHP's flock(LOCK_EX) semantics).
+      this.holdLock(id);
       data = this.read(id);
       if (!data) {
+        this.releaseLock();
         id = null;
       }
     }
 
     if (!id) {
       id = this.generateId();
+      this.holdLock(id);
       data = Object.create(null);
       this.isNew = true;
     }
@@ -119,7 +170,9 @@ export class SessionManager {
   regenerate(deleteOld = true) {
     if (!this.opened) this.start();
     const old = this.id;
+    this.releaseLock();
     this.id = this.generateId();
+    this.holdLock(this.id);
     this.isNew = true;
     this.runtime.setcookie(this.name, this.id, {
       path: '/',
@@ -139,6 +192,7 @@ export class SessionManager {
   }
 
   destroy() {
+    this.releaseLock();
     if (this.id) {
       try {
         fs.unlinkSync(this.fileFor(this.id));
@@ -160,7 +214,8 @@ export class SessionManager {
     const cutoff = Date.now() - this.lifetime * 1000 * 10;
     try {
       for (const entry of fs.readdirSync(this.savePath)) {
-        if (!entry.startsWith('sess_')) continue;
+        // Locks and partially written payloads are not session data.
+        if (!entry.startsWith('sess_') || /\.(lock|tmp)$/.test(entry)) continue;
         const file = path.join(this.savePath, entry);
         try {
           if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file);

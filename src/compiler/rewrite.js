@@ -12,6 +12,9 @@
 
 const BOUNDARY = new Set(['', ';', '{', '}', ':', '\n']);
 
+/** Keywords whose `(…)` may be followed by a single statement: `if (x) echo 1;` */
+const CONTROL_KEYWORDS = new Set(['if', 'elseif', 'for', 'while', 'switch', 'catch', 'with']);
+
 function isIdentStart(ch) {
   return /[A-Za-z_$]/.test(ch);
 }
@@ -32,6 +35,9 @@ export function rewriteStatements(code) {
   let prevSig = '';
   let echoDepth = -1; // >= 0 while inside a rewritten echo/print statement
   let lastWord = '';
+  /** One entry per open `(`: true when it belongs to a control keyword. */
+  const parens = [];
+  let controlParenClosed = false;
 
   while (i < n) {
     const ch = code[i];
@@ -123,10 +129,11 @@ export function rewriteStatements(code) {
       while (j < n && isIdentPart(code[j])) j++;
       const word = code.slice(i, j);
 
-      const afterBlockKeyword = lastWord === 'else' || lastWord === 'do';
+      const afterBlockKeyword = lastWord === 'else' || lastWord === 'do' || controlParenClosed;
       if (echoDepth < 0 && (word === 'echo' || word === 'print') && (BOUNDARY.has(prevSig) || afterBlockKeyword)) {
         out += '__jhp.echo(';
         echoDepth = 0;
+        controlParenClosed = false;
         i = j;
         continue;
       }
@@ -134,8 +141,18 @@ export function rewriteStatements(code) {
       out += word;
       lastWord = word;
       prevSig = word[word.length - 1];
+      controlParenClosed = false;
       i = j;
       continue;
+    }
+
+    if (echoDepth < 0) {
+      if (ch === '(') {
+        parens.push(CONTROL_KEYWORDS.has(lastWord));
+        controlParenClosed = false;
+      } else if (ch === ')') {
+        controlParenClosed = parens.pop() === true;
+      }
     }
 
     if (echoDepth >= 0) {

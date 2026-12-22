@@ -68,7 +68,7 @@ export function phpUnserialize(text) {
   let pos = 0;
 
   const fail = (why) => {
-    throw new Error(`unserialize(): ${why} at offset ${pos}`);
+    throw new Error(`${why} at offset ${pos}`);
   };
 
   const expect = (token) => {
@@ -92,6 +92,21 @@ export function phpUnserialize(text) {
     const size = Number.parseInt(raw, 10);
     if (!Number.isFinite(size) || size < 0) fail('bad length');
     return size;
+  };
+
+  /** Reads a length-prefixed UTF-8 payload (`s:` / `O:` names). */
+  const readBytes = (size) => {
+    let bytes = 0;
+    let end = pos;
+    while (bytes < size) {
+      const code = source.codePointAt(end);
+      if (code === undefined) fail('string runs past the end of input');
+      bytes += Buffer.byteLength(String.fromCodePoint(code), 'utf8');
+      end += String.fromCodePoint(code).length;
+    }
+    const text = source.slice(pos, end);
+    pos = end;
+    return text;
   };
 
   const readValue = () => {
@@ -122,18 +137,31 @@ export function phpUnserialize(text) {
         expect('"');
         // `size` counts UTF-8 bytes, not characters: walk bytes to find the
         // closing quote so multi-byte strings are cut at the right place.
-        let bytes = 0;
-        let end = pos;
-        while (bytes < size) {
-          const code = source.codePointAt(end);
-          if (code === undefined) fail('string runs past the end of input');
-          bytes += Buffer.byteLength(String.fromCodePoint(code), 'utf8');
-          end += String.fromCodePoint(code).length;
-        }
-        const text = source.slice(pos, end);
-        pos = end;
+        const text = readBytes(size);
         expect('";');
         return text;
+      }
+      case 'O': {
+        // `O:<len>:"Class":<n>:{...}`. JHP has no PHP class to instantiate, so
+        // the properties are returned on a plain object tagged with the class
+        // name (non-enumerable, so it survives neither json_encode nor a
+        // round-trip through serialize()). Failing outright, as before, made
+        // every object payload unreadable.
+        const nameSize = readLength();
+        expect('"');
+        const className = readBytes(nameSize);
+        expect('":');
+        const count = readLength();
+        expect('{');
+        const out = {};
+        for (let i = 0; i < count; i += 1) {
+          const key = readValue();
+          const item = readValue();
+          out[String(key)] = item;
+        }
+        expect('}');
+        Object.defineProperty(out, '__phpClass', { value: className, enumerable: false });
+        return out;
       }
       case 'a': {
         const count = readLength();

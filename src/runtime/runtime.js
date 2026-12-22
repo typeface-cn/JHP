@@ -101,6 +101,9 @@ export class Runtime {
 
     // Default constants that the standard library and templates expect.
     for (const [name, value] of Object.entries(DEFAULT_CONSTANTS)) this.define(name, value);
+    // `JHP_SAPI` describes this request, so it cannot live in the shared
+    // DEFAULT_CONSTANTS table (which is always built as "cli").
+    this.constants.set('JHP_SAPI', this.sapi);
   }
 
   // ------------------------------------------------------------------ setup
@@ -122,6 +125,10 @@ export class Runtime {
     this.$_FILES = Object.create(null);
     this.$_COOKIE = Object.create(null);
     this.$_ENV = Object.assign(Object.create(null), process.env);
+    // Per-request overlay written by putenv(). Never touch `process.env`:
+    // one Runtime per request means a mutation there would leak into every
+    // later request served by the same process, and `null` removes a name.
+    this.env = Object.create(null);
     this.$_SESSION = Object.create(null);
     this.$_REQUEST = Object.create(null);
 
@@ -135,8 +142,9 @@ export class Runtime {
     const serverVars = this.#buildServerVars(env, pathname, queryString);
     this.$_SERVER = serverVars;
 
-    // request_order = "GP", cookies are added for `$_REQUEST` like PHP's default
-    Object.assign(this.$_REQUEST, this.$_GET, this.$_POST, this.$_COOKIE);
+    // request_order defaults to "GP" in PHP: cookies are *not* part of
+    // `$_REQUEST`, and letting them in would let a cookie shadow a POST field.
+    Object.assign(this.$_REQUEST, this.$_GET, this.$_POST);
   }
 
   #parseBody(env) {
@@ -421,7 +429,7 @@ export class Runtime {
     const buffer = this.buffers.pop();
     let content = buffer.chunks.join('');
     if (typeof buffer.callback === 'function') {
-      const replaced = buffer.callback(content, 2 /* PHP_OUTPUT_HANDLER_FINAL */);
+      const replaced = buffer.callback(content, 8 /* PHP_OUTPUT_HANDLER_FINAL */);
       if (typeof replaced === 'string') content = replaced;
     }
     this.write(content);
@@ -473,10 +481,23 @@ export class Runtime {
       return;
     }
 
+    // A header value must not contain CR/LF: the CGI/FastCGI serializers join
+    // headers with "\r\n", so `header('Location: ' . $_GET['next'])` with a
+    // crafted `next` used to inject extra response headers (PHP rejects this
+    // since 5.1.2 with "Header may not contain more than a single header").
+    if (/[\r\n\0]/.test(raw)) {
+      this.warning('header(): Header may not contain more than a single header, new line detected');
+      return;
+    }
+
     const colon = raw.indexOf(':');
     if (colon === -1) return;
     const name = raw.slice(0, colon).trim();
     const value = raw.slice(colon + 1).trim();
+    if (name === '') {
+      this.warning('header(): Empty header name');
+      return;
+    }
 
     if (/^location$/i.test(name) && this.statusCode === 200) {
       this.statusCode = 302;
@@ -520,6 +541,15 @@ export class Runtime {
 
   setcookie(name, value = '', options = {}) {
     const opts = typeof options === 'number' ? { expires: options } : options || {};
+    // Attributes are concatenated into one Set-Cookie line, so the same CRLF
+    // rule as `header()` applies to every attribute.
+    const unsafe = /[\r\n\0]/;
+    for (const attr of [name, opts.path, opts.domain, opts.samesite]) {
+      if (attr !== undefined && attr !== null && unsafe.test(String(attr))) {
+        this.warning('setcookie(): Cookie names and attributes may not contain control characters');
+        return false;
+      }
+    }
     const parts = [`${name}=${encodeURIComponent(String(value))}`];
     if (opts.expires) {
       const expires = opts.expires < 0 ? new Date(0) : new Date(opts.expires * 1000);
@@ -581,7 +611,11 @@ export class Runtime {
     const prevTemplate = this.currentTemplate;
     this.currentTemplate = compiled;
     try {
-      const result = compiled.fn(this);
+      // Bind through `templateFunction` so the included template runs inside
+      // *this* request's realm. Calling `compiled.fn(this)` would evaluate its
+      // literals (objects, regexps, functions) against the module-level shared
+      // context, leaking prototypes between requests.
+      const result = this.templateFunction(compiled)(this);
       if (result && typeof result.then === 'function') {
         // The caller asked for a synchronous include but the template is async.
         throw new JhpFatalError(`Template '${request}' is asynchronous`, { file: compiled.filename });

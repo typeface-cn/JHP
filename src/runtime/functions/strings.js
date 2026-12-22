@@ -32,19 +32,26 @@ export function install(rt) {
 
   // ---------------------------------------------------------------- basics
 
-  def('strlen', (value) => Array.from(toStr(value)).length);
+  // PHP measures strings in bytes. JHP stores them as JS strings, so the byte
+  // count is the UTF-8 length — the same number `Content-Length` and every
+  // length check inside a template expects.
+  def('strlen', (value) => Buffer.byteLength(toStr(value), 'utf8'));
+  // `iconv_strlen` counts characters in the target encoding, so it stays a
+  // code-point count.
   def('iconv_strlen', (value) => Array.from(toStr(value)).length);
 
   def('substr', (value, start, length) => {
-    const str = toStr(value);
-    const n = str.length;
+    // Slice by code point, never by UTF-16 unit: cutting "😀" in half yields an
+    // unpaired surrogate that no encoder can round-trip.
+    const chars = Array.from(toStr(value));
+    const n = chars.length;
     let s = Math.trunc(toNum(start));
     if (s < 0) s = Math.max(0, n + s);
     if (s > n) return '';
-    if (length === undefined || length === null) return str.slice(s);
+    if (length === undefined || length === null) return chars.slice(s).join('');
     let len = Math.trunc(toNum(length));
-    if (len < 0) return str.slice(s, n + len);
-    return str.slice(s, s + len);
+    if (len < 0) return chars.slice(s, Math.max(s, n + len)).join('');
+    return chars.slice(s, s + len).join('');
   });
 
   def('strtolower', (v) => toStr(v).toLowerCase());
@@ -232,11 +239,17 @@ export function install(rt) {
   });
 
   def('str_ireplace', (search, replace, subject, count) => {
-    const searches = (isPhpArray(search) ? toArray(search) : [search]).map((s) => new RegExp(escapeRe(toStr(s)), 'gi'));
+    // An empty needle matches everywhere in JS but is a no-op in PHP, so it is
+    // filtered out before a RegExp is built (`new RegExp('', 'gi')` inserts the
+    // replacement between every character).
+    const searches = isPhpArray(search) ? toArray(search) : [search];
     const replaces = isPhpArray(replace) ? toArray(replace) : [replace];
     let total = 0;
     let out = toStr(subject);
-    searches.forEach((re, i) => {
+    searches.forEach((needle, i) => {
+      const text = toStr(needle);
+      if (text === '') return;
+      const re = new RegExp(escapeRe(text), 'gi');
       const to = toStr(replaces[i] !== undefined ? replaces[i] : replaces[0]);
       out = out.replace(re, () => {
         total++;
@@ -250,8 +263,36 @@ export function install(rt) {
   def('strtr', (subject, from, to) => {
     let out = toStr(subject);
     if (typeof from === 'object' && from !== null) {
-      for (const [k, v] of Object.entries(from)) out = out.split(k).join(toStr(v));
-      return out;
+      // PHP scans once, longest key first, and never re-examines replaced text.
+      // Chaining `split/join` per key re-replaces the output ("ab" + {a:b,b:c}
+      // used to give "cc" instead of "bc").
+      const pairs = Object.entries(from)
+        .filter(([key]) => key !== '')
+        .map(([key, value]) => [key, toStr(value)])
+        .sort((a, b) => b[0].length - a[0].length);
+      if (!pairs.length) return out;
+      const map = new Map(pairs);
+      const maxKey = pairs[0][0].length;
+      let result = '';
+      let i = 0;
+      while (i < out.length) {
+        let hit = null;
+        for (let size = Math.min(maxKey, out.length - i); size >= 1; size -= 1) {
+          const candidate = out.slice(i, i + size);
+          if (map.has(candidate)) {
+            hit = candidate;
+            break;
+          }
+        }
+        if (hit === null) {
+          result += out[i];
+          i += 1;
+        } else {
+          result += map.get(hit);
+          i += hit.length;
+        }
+      }
+      return result;
     }
     const f = toStr(from);
     const t = toStr(to);
@@ -391,20 +432,24 @@ export function install(rt) {
 
   def('base64_encode', (value) => Buffer.from(toStr(value), 'utf8').toString('base64'));
   def('base64_decode', (value, strict = false) => {
-    try {
-      return Buffer.from(toStr(value), 'base64').toString('utf8');
-    } catch {
-      if (strict) return false;
-      return '';
-    }
+    const clean = toStr(value).replace(/[\t\n\r ]/g, '');
+    // `Buffer.from(x, 'base64')` never throws: it silently drops junk, so the
+    // old `catch` was unreachable and `$strict = true` could not fail. PHP's
+    // strict mode returns false for anything outside the base64 alphabet.
+    const wellFormed = /^[A-Za-z0-9+/]*={0,2}$/.test(clean) && clean.length % 4 !== 1;
+    if (!wellFormed && strict) return false;
+    return binaryAware(Buffer.from(clean, 'base64'));
   });
   def('bin2hex', (value) => Buffer.from(toStr(value), 'utf8').toString('hex'));
   def('hex2bin', (value) => {
-    try {
-      return Buffer.from(toStr(value), 'hex').toString('utf8');
-    } catch {
+    const text = toStr(value);
+    // `Buffer.from(x, 'hex')` stops at the first invalid byte instead of
+    // failing, which used to turn a truncated hex string into silent garbage.
+    if (text.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(text)) {
+      rt.warning('hex2bin(): Input string must be hexadecimal string');
       return false;
     }
+    return binaryAware(Buffer.from(text, 'hex'));
   });
   def('md5', (value, rawOutput = false) => hashString('md5', value, rawOutput));
   def('sha1', (value, rawOutput = false) => hashString('sha1', value, rawOutput));
@@ -431,8 +476,13 @@ export function install(rt) {
   });
 
   def('str_word_count', (value, format = 0, characters = null) => {
-    const extra = characters ? escapeRe(toStr(characters)) : '';
-    const pattern = new RegExp(`[\\p{L}${extra}][\\p{L}\\p{N}'’-${extra}]*`, 'gu');
+    // Everything in the character class is escaped to a `\u{…}` escape: appending
+    // raw characters used to produce an invalid range (`'’-y`) that made the
+    // RegExp constructor throw whenever the third argument was given.
+    const extra = Array.from(toStr(characters || ''))
+      .map((ch) => `\\u{${ch.codePointAt(0).toString(16)}}`)
+      .join('');
+    const pattern = new RegExp(`[\\p{L}'-${extra}][\\p{L}\\p{N}'-${extra}]*`, 'gu');
     const words = toStr(value).match(pattern) || [];
     if (format === 1) return words;
     if (format === 2) {
@@ -551,6 +601,18 @@ export function install(rt) {
 
   // --------------------------------------------------------------- helpers
 
+  /**
+   * Turns raw bytes into a JHP string.
+   *
+   * A JS string cannot hold arbitrary bytes, so decode as UTF-8 when that is
+   * lossless (the common case: text) and fall back to latin1, where each byte
+   * is exactly one code unit, for binary payloads.
+   */
+  function binaryAware(buffer) {
+    const text = buffer.toString('utf8');
+    return Buffer.from(text, 'utf8').equals(buffer) ? text : buffer.toString('latin1');
+  }
+
   function hashString(algorithm, value, rawOutput) {
     const digest = crypto.createHash(algorithm).update(toStr(value), 'utf8').digest();
     return rawOutput ? digest.toString('latin1') : digest.toString('hex');
@@ -589,19 +651,29 @@ function decodeEntities(text) {
 
 function parseUrl(url) {
   if (!url) return false;
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(url);
+  // `//host/a` is protocol-relative: it has a host but no scheme, and must not
+  // be glued onto the placeholder base (`http://jhp.local//host/a` used to give
+  // `host=jhp.local`).
+  const protocolRelative = !hasScheme && url.startsWith('//');
   try {
-    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : 'http://jhp.local' + (url.startsWith('/') ? '' : '/') + url;
-    const parsed = new URL(withScheme);
+    const base = hasScheme ? url : protocolRelative ? `http:${url}` : `http://jhp.local${url.startsWith('/') ? '' : '/'}${url}`;
+    const parsed = new URL(base);
     const out = {};
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) out.scheme = parsed.protocol.replace(':', '');
-    else out.path = url.split('?')[0] || '/';
-    if (parsed.hostname) out.host = parsed.hostname;
-    if (parsed.port) out.port = Number(parsed.port);
-    if (parsed.pathname && out.path === undefined) out.path = parsed.pathname;
+    if (hasScheme) out.scheme = parsed.protocol.replace(':', '');
+    if (hasScheme || protocolRelative) {
+      if (parsed.hostname) out.host = parsed.hostname;
+      if (parsed.port) out.port = Number(parsed.port);
+      if (parsed.username) out.user = decodeURIComponent(parsed.username);
+      if (parsed.password) out.pass = decodeURIComponent(parsed.password);
+      out.path = parsed.pathname || '/';
+    } else {
+      // Relative reference: PHP keeps the path exactly as written, without a
+      // leading slash and without the query/fragment.
+      out.path = url.split(/[?#]/)[0] || '/';
+    }
     if (parsed.search) out.query = parsed.search.slice(1);
     if (parsed.hash) out.fragment = parsed.hash.slice(1);
-    if (parsed.username) out.user = decodeURIComponent(parsed.username);
-    if (parsed.password) out.pass = decodeURIComponent(parsed.password);
     return out;
   } catch {
     return false;

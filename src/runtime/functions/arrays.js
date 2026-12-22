@@ -220,12 +220,13 @@ export function install(rt) {
   def('array_rand', (array, num = 1) => {
     const keys = toEntries(array).map(([k]) => (/^\d+$/.test(k) ? Number(k) : k));
     if (num === 1) return keys[Math.floor(Math.random() * keys.length)];
-    const shuffled = keys.slice().sort(() => Math.random() - 0.5);
-    return shuffled.slice(0, Math.trunc(toNum(num)));
+    // `sort(() => Math.random() - 0.5)` is not a shuffle: the comparator is
+    // inconsistent and biases the result. Fisher-Yates is uniform.
+    return fisherYates(keys).slice(0, Math.trunc(toNum(num)));
   });
 
   def('shuffle', (array) => {
-    const values = toArray(array).sort(() => Math.random() - 0.5);
+    const values = fisherYates(toArray(array));
     if (Array.isArray(array)) {
       array.length = 0;
       array.push(...values);
@@ -235,13 +236,16 @@ export function install(rt) {
     return true;
   });
 
+  // PHP's loose `==`: comparing stringified values made `in_array(0, [false])`
+  // false where PHP says true, and `in_array(0, ["a"])` true where PHP 8 says
+  // false.
   def('in_array', (needle, haystack, strict = false) =>
-    toArray(haystack).some((v) => (strict ? v === needle : toStr(v) === toStr(needle))),
+    toArray(haystack).some((v) => (strict ? v === needle : looseEquals(v, needle))),
   );
 
   def('array_search', (needle, haystack, strict = false) => {
     for (const [k, v] of toEntries(haystack)) {
-      if (strict ? v === needle : toStr(v) === toStr(needle)) return /^\d+$/.test(k) ? Number(k) : k;
+      if (strict ? v === needle : looseEquals(v, needle)) return /^\d+$/.test(k) ? Number(k) : k;
     }
     return false;
   });
@@ -540,6 +544,51 @@ function compareKeys(a, b, flags) {
   const sa = toStr(a);
   const sb = toStr(b);
   return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+/** Uniform in-place Fisher-Yates. */
+function fisherYates(values) {
+  const list = values.slice();
+  for (let i = list.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
+
+/**
+ * PHP's loose `==` (PHP 8 rules):
+ *   - booleans compare by truthiness, so `0 == false` and `"0" == false`
+ *   - number vs string only matches when the string is numeric
+ *   - `null` equals `""`, `0` and `false`
+ *   - arrays compare by key/value, anything else compares by identity
+ */
+function looseEquals(a, b) {
+  if (a === b) return true;
+  const isNumberish = (v) => typeof v === 'number' || typeof v === 'bigint';
+  const isString = (v) => typeof v === 'string';
+  const isContainer = (v) => v !== null && typeof v === 'object';
+
+  if (a === null || a === undefined) {
+    return b === null || b === undefined || b === false || b === 0 || b === '' || b === 0n;
+  }
+  if (b === null || b === undefined) return looseEquals(b, a);
+  if (typeof a === 'boolean' || typeof b === 'boolean') return toBool(a) === toBool(b);
+  if ((isNumberish(a) && isString(b)) || (isString(a) && isNumberish(b))) {
+    const text = isString(a) ? a : b;
+    const number = isNumberish(a) ? a : b;
+    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text.trim())) return false;
+    return Number(text) === Number(number);
+  }
+  if (isNumberish(a) && isNumberish(b)) return Number(a) === Number(b);
+  if (isString(a) && isString(b)) return a === b;
+  if (isContainer(a) && isContainer(b)) {
+    const left = Object.entries(a);
+    const right = Object.entries(b);
+    if (left.length !== right.length) return false;
+    return left.every(([k, v]) => Object.prototype.hasOwnProperty.call(b, k) && looseEquals(v, b[k]));
+  }
+  return false;
 }
 
 function rebuild(entries, preserveKeys) {

@@ -14,6 +14,9 @@
  * fully supported by every SAPI.
  */
 
+/** Default network timeout in seconds (PHP's libcurl default is none). */
+const DEFAULT_TIMEOUT = 30;
+
 export function register(rt) {
   const def = (name, fn) => rt.define(name, fn);
 
@@ -96,10 +99,21 @@ export function register(rt) {
     if (!(handle instanceof CurlHandle)) return false;
     const startedAt = Date.now();
     try {
-      const init = { method: handle.method, headers: { ...handle.headers }, redirect: 'follow' };
+      const init = {
+        method: handle.method,
+        headers: { ...handle.headers },
+        // PHP does not follow redirects unless CURLOPT_FOLLOWLOCATION is set;
+        // silently following changed the effective URL and the status code a
+        // script observed.
+        redirect: handle.options.get(CURLOPT.CURLOPT_FOLLOWLOCATION) ? 'follow' : 'manual',
+      };
 
       const timeout = handle.options.get(CURLOPT.CURLOPT_TIMEOUT);
-      if (timeout) init.signal = AbortSignal.timeout(Number(timeout) * 1000);
+      const connectTimeout = handle.options.get(CURLOPT.CURLOPT_CONNECTTIMEOUT);
+      // A fetch without a signal can hang a single-threaded server forever;
+      // PHP's libcurl default is "no timeout", which is not survivable here.
+      const seconds = Number(timeout || connectTimeout || DEFAULT_TIMEOUT);
+      if (seconds > 0) init.signal = AbortSignal.timeout(seconds * 1000);
 
       if (handle.body !== null && handle.method !== 'GET' && handle.method !== 'HEAD') {
         if (typeof handle.body === 'string' || Buffer.isBuffer(handle.body)) {
@@ -111,13 +125,18 @@ export function register(rt) {
       }
 
       const response = await fetch(handle.url, init);
-      const text = handle.method === 'HEAD' ? '' : await response.text();
+      // `response.text()` decodes UTF-8 and replaces invalid sequences, which
+      // corrupts binary payloads (images, archives, protobuf). Read the raw
+      // bytes, then decode as UTF-8 only for textual content types.
+      const bytes = handle.method === 'HEAD' ? Buffer.alloc(0) : Buffer.from(await response.arrayBuffer());
+      const contentType = response.headers.get('content-type') || '';
+      const text = decodeBody(bytes, contentType);
       handle.info = {
         http_code: response.status,
         url: response.url,
         total_time: (Date.now() - startedAt) / 1000,
-        content_type: response.headers.get('content-type') || '',
-        size_download: Buffer.byteLength(text),
+        content_type: contentType,
+        size_download: bytes.length,
       };
       handle.responseHeaders = Object.fromEntries(response.headers.entries());
       return text;
@@ -149,9 +168,13 @@ export function register(rt) {
   // ------------------------------------------------------------- helpers
 
   def('http_get', async (url, headers = {}) => {
-    const response = await fetch(String(url), { headers });
-    const body = await response.text();
-    return { status: response.status, body, headers: Object.fromEntries(response.headers.entries()) };
+    const response = await fetch(String(url), { headers, signal: AbortSignal.timeout(DEFAULT_TIMEOUT * 1000) });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return {
+      status: response.status,
+      body: decodeBody(bytes, response.headers.get('content-type') || ''),
+      headers: Object.fromEntries(response.headers.entries()),
+    };
   });
 
   def('http_post', async (url, data = null, headers = {}) => {
@@ -162,16 +185,38 @@ export function register(rt) {
       init.body = JSON.stringify(data);
       init.headers['Content-Type'] ||= 'application/json';
     }
+    init.signal = AbortSignal.timeout(DEFAULT_TIMEOUT * 1000);
     const response = await fetch(String(url), init);
-    const body = await response.text();
-    return { status: response.status, body, headers: Object.fromEntries(response.headers.entries()) };
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return {
+      status: response.status,
+      body: decodeBody(bytes, response.headers.get('content-type') || ''),
+      headers: Object.fromEntries(response.headers.entries()),
+    };
   });
 
   def('file_get_contents_async', async (url) => {
-    const response = await fetch(String(url));
+    const response = await fetch(String(url), { signal: AbortSignal.timeout(DEFAULT_TIMEOUT * 1000) });
     if (!response.ok) return false;
-    return response.text();
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return decodeBody(bytes, response.headers.get('content-type') || '');
   });
+}
+
+/**
+ * Decodes a raw response body.
+ *
+ * JHP strings are UTF-16, so arbitrary bytes cannot round-trip through UTF-8
+ * decoding. Textual payloads are decoded as UTF-8 (what a script expects);
+ * everything else uses latin1, where every byte maps to exactly one code unit
+ * and `Buffer.from(text, 'latin1')` restores the original bytes.
+ */
+function decodeBody(buffer, contentType) {
+  const textual =
+    !contentType ||
+    /^(?:text\/|application\/(?:json|xml|javascript|x-www-form-urlencoded|graphql))/i.test(contentType) ||
+    /\+(?:json|xml)\b/i.test(contentType);
+  return textual ? buffer.toString('utf8') : buffer.toString('latin1');
 }
 
 export const CURLOPT = {};
