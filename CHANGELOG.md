@@ -33,6 +33,14 @@
   `build-embed.ps1`（`libjhp.dll`，原本已是 `/std:c++20`）、`build-frontends.ps1`（五个前端，
   原本 `/std:c++17`）、`build-apache-module.ps1`（`jhp_engine_host.cpp`，原本 `/std:c++17`）。
   Linux 的 `build/embed.sh` 已经是 `-std=c++20` 且 gcc 的 `__cplusplus` 是对的，不用动。
+- **修 Node 26 下嵌入式引擎销毁时 abort**（CI 实证，Windows 探针 exit 134）：
+  `jhp_engine_free()` 原先先 `platform->UnregisterIsolate()` 再 `isolate->Dispose()`。Node 26 的
+  `NodePlatform::ForIsolate()` 对未注册的 isolate 是 `CHECK_NOT_NULL`，而 V8 在 `Dispose()` 期间
+  仍会向 platform 投递任务，于是 `Assertion failed: (data.first) != nullptr`
+  （`src/node_platform.cc:737`）把进程打掉。Node 22 上只是侥幸没触发，26 加了断言就暴露。
+  现在改调 `MultiIsolatePlatform::DisposeIsolate()`——它正是官方那条
+  `Deinitialize()` → `UnregisterIsolate()` → `Isolate::Free()` 序列，与 `node::NewIsolate()`
+  配套（顺带补上了此前缺失的 `Isolate::Free()`，每个引擎实例不再漏 isolate 对象）。
 
 ## 0.1.9
 

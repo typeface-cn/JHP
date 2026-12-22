@@ -613,10 +613,15 @@ void jhp_engine_free(jhp_engine* engine) {
         engine->call.Reset();
         engine->context.Reset();
       }
-      Trace("free: UnregisterIsolate");
-      g_platform->UnregisterIsolate(engine->isolate);
-      Trace("free: Isolate::Dispose");
-      engine->isolate->Dispose();
+      // The platform has to keep knowing this isolate while it is torn down:
+      // V8 keeps posting tasks to it, and Node 26's NodePlatform::ForIsolate()
+      // CHECKs that a registration exists. node.h also says UnregisterIsolate()
+      // belongs right after the disposal — before the address can be handed out
+      // again. `MultiIsolatePlatform::DisposeIsolate()` is exactly that sequence
+      // (Deinitialize, Unregister, Free), so call it instead of hand-rolling the
+      // order: unregistering first makes V8 abort inside Dispose().
+      Trace("free: platform->DisposeIsolate");
+      g_platform->DisposeIsolate(engine->isolate);
       engine->isolate = nullptr;
     }
     if (engine->loop_ready) {

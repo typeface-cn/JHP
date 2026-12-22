@@ -524,6 +524,13 @@ required."`。MSVC 在 `/std:c++20` 下仍然把 `__cplusplus` 报成 `199711L`�
 `build-apache-module.ps1` 三处都已按 `/std:c++20 /Zc:__cplusplus` 编译。Linux 侧是 gcc 的
 `-std=c++20`，`__cplusplus` 本来正确，不需要额外开关。
 
+第三道是运行时的：Node 26 的 `NodePlatform::ForIsolate()` 对没注册的 isolate 直接
+`CHECK_NOT_NULL`，而 V8 在 `Isolate::Dispose()` 期间仍会往 platform 投任务。所以销毁引擎时
+**不能先注销再 Dispose**——那会在 Windows 上以 `Assertion failed: (data.first) != nullptr`
+（`src/node_platform.cc:737`）abort 掉进程。`jhp_engine_free()` 现在调
+`MultiIsolatePlatform::DisposeIsolate()`，即官方的 `Deinitialize()` → `UnregisterIsolate()` →
+`Isolate::Free()`，和 `node::NewIsolate()` 成对；自定义 embedder 照这个顺序写即可。
+
 产物：`dist/win64/{jhp.exe, jhp-cgi.exe, jhpdbg.exe, jhp-win.exe, jhp-fpm.exe, jhp8ts.dll, jhp8apache2_4.dll, ext/apcu/jhp_apcu.dll, …}` 与 `dist/jhp-0.1.9-win64.zip`。
 
 可单独调用的脚本：
