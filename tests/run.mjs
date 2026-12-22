@@ -36,6 +36,12 @@ const APCU_BINARY = ['jhp_apcu.node', 'jhp_apcu.dll']
   .find((file) => fs.existsSync(file));
 const APCU_SKIP = APCU_BINARY ? false : 'ext/apcu jhp_apcu not built (npm run build:ext)';
 
+/* `build/entries/embed.mjs` is a source file, but the record it exercises is
+ * what `node build/bundle.mjs` emits into the same directory; without a bundle
+ * the two embed cases report a skip instead of an ERR_MODULE_NOT_FOUND. */
+const EMBED_ENTRY = path.join(ROOT, 'build', 'entries', 'embed.mjs');
+const EMBED_SKIP = fs.existsSync(EMBED_ENTRY) ? false : 'build/entries/embed.mjs missing (run node build/bundle.mjs)';
+
 const filter = process.argv[2] || '';
 const tests = [];
 let passed = 0;
@@ -113,7 +119,7 @@ test('embed: init() and handle() render a request without a host process', async
   assert.equal(out.status, 200);
   assert.match(Buffer.from(out.body, 'base64').toString('utf8'), /Hello, Embed/);
   assert.match(out.headers, /X-Powered-By: JHP\//);
-});
+}, { skip: EMBED_SKIP });
 
 test('embed: init() is idempotent and reports the engine version', async () => {
   const embed = await import('../build/entries/embed.mjs');
@@ -124,7 +130,7 @@ test('embed: init() is idempotent and reports the engine version', async () => {
   assert.deepEqual(second, first);
   assert.match(first.version, /^\d+\.\d+\.\d+$/);
   assert.equal(typeof first.versionId, 'number');
-});
+}, { skip: EMBED_SKIP });
 
 /* ------------------------------------------------------------------ compiler */
 

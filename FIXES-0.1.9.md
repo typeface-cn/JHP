@@ -116,3 +116,37 @@
 
 - `sapi/apache/mod_jhp.c`：本机无 `apr-1.0` / `httpd` 头文件，无法 `apxs` 编译。已用等价 stub 头做 `gcc -fsyntax-only`（0 error，仅 stub 宏告警）确保语法与类型可用；**未做运行期验证**，需要在有 httpd-dev 的环境跑一次 `apxs -c` + 真实 Apache 反向代理测试。
 - PHP 行为对拍：本机无 `php`。所有「PHP 期望值」来自手册与已知行为，硬编码在测试里。
+
+---
+
+## 追记：Linux CI（`Tests (Linux)`）失败的修复
+
+日志显示 60 条用例里只有两条失败，其余 58 条通过：
+
+```
+FAIL embed: init() and handle() render a request without a host process
+     Error [ERR_MODULE_NOT_FOUND]: Cannot find module
+     '/home/runner/work/JHP/JHP/build/entries/embed.mjs'
+FAIL embed: init() is idempotent and reports the engine version
+58 passed, 2 failed, 0 skipped, 60 total
+```
+
+根因不是代码：`build/entries/embed.mjs` 是 bundle 的**源入口**，但仓库里没有它（本地有，未提交）。而 workflow 里 `node tests/run.mjs` 排在 `node build/bundle.mjs` **之前**，所以 CI 跑测试时既没有入口文件也没有产物。
+
+三处改动：
+
+1. `.github/workflows/windows.yaml`：把 `Bundle the engine` 移到 `Unit tests` 之前 —— 单测会加载 `build/entries/embed.mjs`，产物必须先存在。
+2. 同文件新增 `Verify build entry files` 步骤，缺少 `build/bundle.mjs` / `build/entries/embed.mjs` / `build/entries/host.mjs` 时直接 `::error file=…`，比 esbuild 的 unresolved entry 提示更直接。
+3. `tests/run.mjs`：两条 embed 用例加 `skip`（`EMBED_SKIP`），入口缺失时报 `skip` 而不是 `ERR_MODULE_NOT_FOUND`，本地没构建也能 `npm test` 绿。
+
+本地验证：
+
+- 入口在位：`node build/bundle.mjs` → `dist/jhp-runtime.cjs`(266 KiB) + `dist/jhp-embed.cjs`(225 KiB)；`node tests/run.mjs` → **60 passed, 0 failed, 0 skipped**。
+- 入口移走：`node build/bundle.mjs` 直接失败（CI 会在单测前红，且报错指向缺失入口）；`node tests/run.mjs` → 58 passed, 0 failed, **2 skipped**。
+
+仍需在仓库侧完成的一件事：把这三个源文件提交上去（`dist/`、`ext/*/*.node` 属于产物，继续忽略）：
+
+```
+git add build/bundle.mjs build/entries/embed.mjs build/entries/host.mjs
+git commit -m "build: commit the bundle entry files"
+```

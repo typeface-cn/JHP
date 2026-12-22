@@ -52,11 +52,23 @@ jobs:
       - name: Build native extension (apcu)
         run: bash ext/apcu/build.sh
 
-      - name: Unit tests
-        run: node tests/run.mjs
+      # The unit suite loads build/entries/embed.mjs, so the bundle has to
+      # exist first; building it here also proves the entry files are in the
+      # repository (they are sources, not artifacts).
+      - name: Verify build entry files
+        run: |
+          for f in build/bundle.mjs build/entries/embed.mjs build/entries/host.mjs; do
+            if [ ! -f "$f" ]; then
+              echo "::error file=$f::$f is missing from the repository (it is a source file, not a build artifact)"
+              exit 1
+            fi
+          done
 
       - name: Bundle the engine
         run: node build/bundle.mjs
+
+      - name: Unit tests
+        run: node tests/run.mjs
 
       - name: Run every SAPI from the bundle
         run: |
