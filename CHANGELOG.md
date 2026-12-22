@@ -41,6 +41,8 @@
   现在改调 `MultiIsolatePlatform::DisposeIsolate()`——它正是官方那条
   `Deinitialize()` → `UnregisterIsolate()` → `Isolate::Free()` 序列，与 `node::NewIsolate()`
   配套（顺带补上了此前缺失的 `Isolate::Free()`，每个引擎实例不再漏 isolate 对象）。
+  Windows CI 实测（run 51143182462）：`smoke test: ok`、探针 `full run (exit 0)`、两个引擎各回
+  `status: 200`，两次 `free: platform->DisposeIsolate` 之后 `uv_loop_close` / `free: done` 正常。
 
 ## 0.1.9
 
