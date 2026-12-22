@@ -16,6 +16,16 @@
   VS2026、找不到回退 VS2022，所以 `windows-2022` 镜像仍可用）、headers 下载 URL 写死到
   `v26.15.1`；顺带把「`node tests/run.mjs`（29 项）」纠正为实际的 60 项，缓存 key 的
   `win64-v1` 纠正为代码里的 `win64-v2`。
+- **修 Node 26 在 Windows 上编不出 libnode**（CI 实证：`vcbuild.bat` 退出码 1）。失败在链接
+  V8 的 `mksnapshot`：
+  `lld-link : error : undefined symbol: __declspec(dllimport) WaitOnAddress`
+  （还有 `WakeByAddressSingle`、`WakeByAddressAll`）。根因在 Node 自己：
+  `deps/crates/crates.gyp` 的 Windows 分支只链 `ntdll` 和 `userenv`，而 Node 26 的 Temporal
+  支持来自 Rust crate，Rust std 在 Windows 上走 futex 路径就要 `synchronization.lib`；
+  静态库不携带链接指令，最终链接者必须自己给。`get-libnode.ps1` 现在在 `vcbuild.bat` 之前
+  给该 gyp 补一行 `'-lsynchronization'`（幂等、只改 ASCII、找不到 `'-luserenv'` 就报错而不是
+  静默跳过），并加了 `-NoSnapshot` 兜底：万一某个版本的快照工具仍不肯链接，`vcbuild.bat` 会
+  带 `nosnapshot`，牺牲的是每个 isolate 启动时重编内建。
 
 ## 0.1.9
 

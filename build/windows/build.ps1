@@ -23,6 +23,8 @@ param(
     [string]$LibNode = '',
     [string]$OutDir = '',
     [switch]$SkipLibNode,
+    # Passed through to get-libnode.ps1: build libnode without V8's mksnapshot.
+    [switch]$NoSnapshot,
     [switch]$SkipFrontends,
     [switch]$SkipApache,
     [switch]$SkipExtensions,
@@ -57,7 +59,9 @@ Write-Step 'runtime DLL (jhp8ts.dll = libnode)'
 if ($SkipLibNode) {
     Write-Host "build: skipping, using $LibNode"
 } else {
-    & (Join-Path $PSScriptRoot 'get-libnode.ps1') -Destination $LibNode
+    $libnodeArgs = @{ Destination = $LibNode }
+    if ($NoSnapshot) { $libnodeArgs.NoSnapshot = $true }
+    & (Join-Path $PSScriptRoot 'get-libnode.ps1') @libnodeArgs
     if ($LASTEXITCODE -ne 0) { throw 'libnode build failed' }
 }
 $runtimeDll = Join-Path $LibNode 'jhp8ts.dll'

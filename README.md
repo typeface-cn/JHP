@@ -510,6 +510,14 @@ pwsh build/windows/build.ps1 `
   -Zip
 ```
 
+Node 26 的 Temporal 支持由 Rust crate 实现，而 `deps/crates/crates.gyp` 的 Windows 分支只链
+`ntdll`/`userenv`，Rust std 的 futex 路径却要 `WaitOnAddress`/`WakeByAddress*`（在
+`synchronization.lib` 里），于是 V8 的 `mksnapshot` 链接失败、整个 `vcbuild.bat` 退出码 1。
+`get-libnode.ps1` 会在构建前给那个 gyp 补一行 `'-lsynchronization'`（幂等，找不到目标行就报错
+而不是静默放过）。万一某个 Node 版本的快照工具仍不肯链接，可以 `-NoSnapshot`（`build.ps1` 与
+`get-libnode.ps1` 都接受）：`vcbuild.bat` 会带 `nosnapshot` 跳过 `mksnapshot`，运行时照常，
+代价是每个 isolate 启动时重编内建。
+
 产物：`dist/win64/{jhp.exe, jhp-cgi.exe, jhpdbg.exe, jhp-win.exe, jhp-fpm.exe, jhp8ts.dll, jhp8apache2_4.dll, ext/apcu/jhp_apcu.dll, …}` 与 `dist/jhp-0.1.9-win64.zip`。
 
 可单独调用的脚本：

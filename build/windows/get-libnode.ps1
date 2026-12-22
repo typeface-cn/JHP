@@ -15,7 +15,11 @@
 param(
     [string]$Destination,
     [string]$NodeVersion = '',
-    [switch]$Force
+    [switch]$Force,
+    # Last resort for a Node whose V8 snapshot tool refuses to link: `nosnapshot`
+    # builds without mksnapshot. The runtime still works, it just pays the
+    # builtins compilation per isolate at startup.
+    [switch]$NoSnapshot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,10 +66,41 @@ if (-not (Test-Path $builtDll) -or $Force) {
         Remove-Item $tarball -Force
     }
 
+    # Node 26 builds V8's Temporal support from Rust crates (`deps/crates`), and
+    # Rust's std takes its Windows futex path through WaitOnAddress /
+    # WakeByAddress*, which live in synchronization.lib. `crates.gyp` only links
+    # ntdll and userenv, so the first target that links node_crates.lib — V8's
+    # mksnapshot — dies with:
+    #
+    #   lld-link : error : undefined symbol: __declspec(dllimport) WaitOnAddress
+    #
+    # A staticlib carries no link directives of its own, so the final linker has
+    # to supply the import library. Add it next to userenv; the targets that do
+    # not need it are unaffected because nothing in synchronization.lib gets
+    # pulled in unless a symbol is referenced.
+    $cratesGyp = Join-Path $sourceDir 'deps\crates\crates.gyp'
+    if (Test-Path $cratesGyp) {
+        $text = Get-Content -LiteralPath $cratesGyp -Raw
+        if ($text -notmatch 'lsynchronization') {
+            $patched = $text -replace "(?m)^([ \t]*)'-luserenv'[ \t]*\r?\n", "`$1'-luserenv',`n`$1'-lsynchronization'`n"
+            if ($patched -eq $text) {
+                throw "deps/crates/crates.gyp: cannot find the '-luserenv' entry to add synchronization.lib next to"
+            }
+            # ASCII on purpose: gyp is read by Python, and a BOM would break the
+            # module before the build even starts.
+            Set-Content -LiteralPath $cratesGyp -Value $patched -NoNewline -Encoding ascii
+            Write-Host 'libnode: patched deps/crates/crates.gyp (+synchronization.lib for Rust std)'
+        } else {
+            Write-Host 'libnode: deps/crates/crates.gyp already links synchronization.lib'
+        }
+    }
+
     Push-Location $sourceDir
     try {
-        Write-Host 'libnode: vcbuild.bat release dll x64 (this takes 30-60 minutes)'
-        & .\vcbuild.bat release dll x64
+        $vcbuildArgs = @('release', 'dll', 'x64')
+        if ($NoSnapshot) { $vcbuildArgs += 'nosnapshot' }
+        Write-Host "libnode: vcbuild.bat $($vcbuildArgs -join ' ') (this takes 30-60 minutes)"
+        & .\vcbuild.bat @vcbuildArgs
         if ($LASTEXITCODE -ne 0) { throw "vcbuild.bat failed with exit code $LASTEXITCODE" }
     } finally {
         Pop-Location
