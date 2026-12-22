@@ -64,7 +64,10 @@ foreach ($frontend in $frontends) {
         '/O2',
         '/MD',
         '/EHsc',
-        '/std:c++17',
+        # Node 26's <v8config.h> wants __cplusplus > 201703L, and MSVC keeps
+        # reporting 199711L under /std:c++20 unless /Zc:__cplusplus is set.
+        '/std:c++20',
+        '/Zc:__cplusplus',
         '/W3',
         '/D_CRT_SECURE_NO_WARNINGS',
         "/DJHP_SAPI_NAME=`"$($frontend.Sapi)`"",

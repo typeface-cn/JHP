@@ -26,6 +26,13 @@
   给该 gyp 补一行 `'-lsynchronization'`（幂等、只改 ASCII、找不到 `'-luserenv'` 就报错而不是
   静默跳过），并加了 `-NoSnapshot` 兜底：万一某个版本的快照工具仍不肯链接，`vcbuild.bat` 会
   带 `nosnapshot`，牺牲的是每个 isolate 启动时重编内建。
+- **修 Node 26 下 Windows 前端/libjhp 编译失败**（CI 实证，libnode 建好之后的下一步）：
+  `v8config.h(13): fatal error C1189: #error: "C++20 or later required."`。Node 26 的
+  `<v8config.h>` 判的是 `__cplusplus <= 201703L`，而 MSVC 即使给了 `/std:c++20` 也仍把
+  `__cplusplus` 报成 `199711L`，必须再加 `/Zc:__cplusplus`。三处编译 C++ 的地方一起改：
+  `build-embed.ps1`（`libjhp.dll`，原本已是 `/std:c++20`）、`build-frontends.ps1`（五个前端，
+  原本 `/std:c++17`）、`build-apache-module.ps1`（`jhp_engine_host.cpp`，原本 `/std:c++17`）。
+  Linux 的 `build/embed.sh` 已经是 `-std=c++20` 且 gcc 的 `__cplusplus` 是对的，不用动。
 
 ## 0.1.9
 

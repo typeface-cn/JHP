@@ -101,7 +101,10 @@ foreach ($sym in @("InitializeOncePerProcess", "CreateEnvironment", "NewIsolate"
 }
 
 Write-Host "==> compiling libjhp.dll"
-cl /nologo /LD /std:c++20 /EHsc /O2 /MD /DNDEBUG /DJHP_EMBED_BUILD `
+# /Zc:__cplusplus is not optional here: MSVC reports __cplusplus as 199711L even
+# under /std:c++20 unless told otherwise, and Node 26's <v8config.h> rejects
+# anything whose __cplusplus is <= 201703L with "C++20 or later required."
+cl /nologo /LD /std:c++20 /Zc:__cplusplus /EHsc /O2 /MD /DNDEBUG /DJHP_EMBED_BUILD `
     "/I$Include" `
     "/Fo$obj" `
     native\embed\jhp_embed.cpp `

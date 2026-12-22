@@ -518,6 +518,12 @@ Node 26 的 Temporal 支持由 Rust crate 实现，而 `deps/crates/crates.gyp` 
 `get-libnode.ps1` 都接受）：`vcbuild.bat` 会带 `nosnapshot` 跳过 `mksnapshot`，运行时照常，
 代价是每个 isolate 启动时重编内建。
 
+Node 26 的 `<v8config.h>` 还有一道门槛：`__cplusplus <= 201703L` 就 `#error "C++20 or later
+required."`。MSVC 在 `/std:c++20` 下仍然把 `__cplusplus` 报成 `199711L`，所以凡是编到
+`node.h`/`v8.h` 的地方都必须同时给 `/Zc:__cplusplus`——`build-embed.ps1`、`build-frontends.ps1`、
+`build-apache-module.ps1` 三处都已按 `/std:c++20 /Zc:__cplusplus` 编译。Linux 侧是 gcc 的
+`-std=c++20`，`__cplusplus` 本来正确，不需要额外开关。
+
 产物：`dist/win64/{jhp.exe, jhp-cgi.exe, jhpdbg.exe, jhp-win.exe, jhp-fpm.exe, jhp8ts.dll, jhp8apache2_4.dll, ext/apcu/jhp_apcu.dll, …}` 与 `dist/jhp-0.1.9-win64.zip`。
 
 可单独调用的脚本：

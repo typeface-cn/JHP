@@ -92,10 +92,11 @@ Write-Host 'apache-module: compiling mod_jhp.c (/TC)'
 & cl.exe @common /TC $moduleSource
 if ($LASTEXITCODE -ne 0) { throw 'compiling mod_jhp.c failed' }
 
-# node.h (and the v8 headers it pulls in) need C++17: std::string_view,
-# std::optional and nested namespace definitions are used unconditionally.
-Write-Host 'apache-module: compiling jhp_engine_host.cpp (/TP /std:c++17)'
-& cl.exe @common /TP /std:c++17 /EHsc $hostSource
+# node.h (and the v8 headers it pulls in) need C++20 plus a truthful
+# __cplusplus: Node 26's <v8config.h> errors out when __cplusplus is still the
+# MSVC default 199711L, which is what /std:c++20 alone reports.
+Write-Host 'apache-module: compiling jhp_engine_host.cpp (/TP /std:c++20 /Zc:__cplusplus)'
+& cl.exe @common /TP /std:c++20 /Zc:__cplusplus /EHsc $hostSource
 if ($LASTEXITCODE -ne 0) { throw 'compiling jhp_engine_host.cpp failed' }
 
 $objects = Get-ChildItem -Path $objDir -Filter '*.obj' | ForEach-Object { $_.FullName }
